@@ -5,16 +5,8 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 )
-
-func getSigningKey() (*ecdsa.PrivateKey, error) {
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-
-	return privateKey, nil
-}
 
 type JWK struct {
 	Kty string `json:"kty"`
@@ -24,23 +16,39 @@ type JWK struct {
 	Y   string `json:"y"`
 }
 
+const kty = "EC"
+const crv = "P-256"
+
 func PublicJWK(key *ecdsa.PublicKey, kid string) (*JWK, error) {
-	const kty = "EC"
-	const crv = "P-256"
+	if key == nil {
+		return nil, fmt.Errorf("public JWK: key is nil")
+	}
+	if key.Curve != elliptic.P256() {
+		return nil, fmt.Errorf("public JWK: key must use P-256")
+	}
 
 	keyBytes, err := key.Bytes()
 	if err != nil {
-		return nil ,err
+		return nil, fmt.Errorf("public JWK: encode public key: %w", err)
 	}
 
 	x := base64.RawURLEncoding.EncodeToString(keyBytes[1:33])
 	y := base64.RawURLEncoding.EncodeToString(keyBytes[33:65])
 
 	return &JWK{
-		kty,
-		crv,
-		kid,
-		x,
-		y,
+		Kty: kty,
+		Crv: crv,
+		Kid: kid,
+		X:   x,
+		Y:   y,
 	}, nil
+}
+
+func getSigningKey() (*ecdsa.PrivateKey, error) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+
+	return privateKey, nil
 }
