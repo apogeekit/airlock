@@ -36,7 +36,7 @@ func NewClientMetadata(
 	baseURL string,
 	publicKey *ecdsa.PublicKey,
 ) (*ClientMetadata, error) {
-	jwk, err := PublicJWK(publicKey, "signing-key")
+	jwk, err := PublicJWK(publicKey)
 	if err != nil {
 		return nil, fmt.Errorf("client metadata: %w", err)
 	}

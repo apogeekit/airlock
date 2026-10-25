@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
 )
@@ -11,7 +12,16 @@ import (
 const kty = "EC"
 const crv = "P-256"
 
-func PublicJWK(key *ecdsa.PublicKey, kid string) (*JWK, error) {
+func (j JWK) KeyID() string {
+	canonical := fmt.Sprintf(
+		`{"crv":%q,"kty":%q,"x":%q,"y":%q}`,
+		j.Crv, j.Kty, j.X, j.Y,
+	)
+	hash := sha256.Sum256([]byte(canonical))
+	return base64.RawURLEncoding.EncodeToString(hash[:])
+}
+
+func PublicJWK(key *ecdsa.PublicKey) (*JWK, error) {
 	if key == nil {
 		return nil, fmt.Errorf("public JWK: key is nil")
 	}
@@ -31,13 +41,14 @@ func PublicJWK(key *ecdsa.PublicKey, kid string) (*JWK, error) {
 	x := base64.RawURLEncoding.EncodeToString(keyBytes[1:33])
 	y := base64.RawURLEncoding.EncodeToString(keyBytes[33:65])
 
-	return &JWK{
+	jwk := &JWK{
 		Kty: kty,
 		Crv: crv,
-		Kid: kid,
 		X:   x,
 		Y:   y,
-	}, nil
+	}
+	jwk.Kid = jwk.KeyID()
+	return jwk, nil
 }
 
 func getSigningKey() (*ecdsa.PrivateKey, error) {

@@ -10,13 +10,12 @@ import (
 )
 
 func TestPublicJWK(t *testing.T) {
-	testKid := "foo"
 	testPrivateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
 
-	res, err := PublicJWK(&testPrivateKey.PublicKey, testKid)
+	res, err := PublicJWK(&testPrivateKey.PublicKey)
 	if err != nil {
 		t.Fatal("An error occurred while testing public JWK", err)
 	}
@@ -44,7 +43,7 @@ func TestPublicJWK(t *testing.T) {
 		t.Error("An error occurred while testing public JWK: result unexpected")
 	}
 
-	if res.Crv != "P-256" || res.Kid != testKid || res.Kty != "EC" {
+	if res.Crv != "P-256" || res.Kid != res.KeyID() || res.Kty != "EC" {
 		t.Error("An error occurred while testing public JWK: result unexpected")
 	}
 }
@@ -76,7 +75,7 @@ func TestPublicJWKInvalidKey(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := PublicJWK(tt.key, "test")
+			got, err := PublicJWK(tt.key)
 			if err == nil {
 				t.Fatal("expected an error for invalid key")
 			}
@@ -96,13 +95,13 @@ func TestPublicJWKLeadingZeroCoordinates(t *testing.T) {
 		if x.BitLen() > 248 && y.BitLen() > 248 {
 			continue
 		}
-		got, err := PublicJWK(&ecdsa.PublicKey{Curve: curve, X: x, Y: y}, "")
+		got, err := PublicJWK(&ecdsa.PublicKey{Curve: curve, X: x, Y: y})
 		if err != nil {
 			t.Fatalf("PublicJWK: %v", err)
 		}
 		wantX := base64.RawURLEncoding.EncodeToString(x.FillBytes(make([]byte, 32)))
 		wantY := base64.RawURLEncoding.EncodeToString(y.FillBytes(make([]byte, 32)))
-		if got.X != wantX || got.Y != wantY || got.Kid != "" {
+		if got.X != wantX || got.Y != wantY || got.Kid != got.KeyID() {
 			t.Fatalf("unexpected JWK: %+v", got)
 		}
 		foundX = foundX || x.BitLen() <= 248

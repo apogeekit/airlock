@@ -82,7 +82,7 @@ func TestNewClientMetadata(t *testing.T) {
 	want := map[string]string{
 		"kty": "EC",
 		"crv": "P-256",
-		"kid": "signing-key",
+		"kid": metadata.JWKS.Keys[0].KeyID(),
 		"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
 		"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
 	}
