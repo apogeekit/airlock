@@ -19,6 +19,10 @@ func PublicJWK(key *ecdsa.PublicKey, kid string) (*JWK, error) {
 		return nil, fmt.Errorf("public JWK: key must use P-256")
 	}
 
+	if key.X == nil || key.Y == nil {
+		return nil, fmt.Errorf("public JWK: key coordinates must not be nil")
+	}
+
 	keyBytes, err := key.Bytes()
 	if err != nil {
 		return nil, fmt.Errorf("public JWK: encode public key: %w", err)
