@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -25,9 +26,17 @@ func TestNewClientMetadata(t *testing.T) {
 	}
 
 	var got struct {
-		ClientID     string   `json:"client_id"`
-		RedirectURIs []string `json:"redirect_uris"`
-		JWKS         struct {
+		ClientID                    string   `json:"client_id"`
+		ClientName                  string   `json:"client_name"`
+		ApplicationType             string   `json:"application_type"`
+		GrantTypes                  []string `json:"grant_types"`
+		ResponseTypes               []string `json:"response_types"`
+		RedirectURIs                []string `json:"redirect_uris"`
+		Scope                       string   `json:"scope"`
+		TokenEndpointAuthMethod     string   `json:"token_endpoint_auth_method"`
+		TokenEndpointAuthSigningAlg string   `json:"token_endpoint_auth_signing_alg"`
+		DPoPBoundAccessTokens       bool     `json:"dpop_bound_access_tokens"`
+		JWKS                        struct {
 			Keys []map[string]json.RawMessage `json:"keys"`
 		} `json:"jwks"`
 	}
@@ -39,6 +48,32 @@ func TestNewClientMetadata(t *testing.T) {
 	}
 	if len(got.RedirectURIs) != 1 || got.RedirectURIs[0] != "https://backend.example/oauth/callback" {
 		t.Errorf("unexpected redirect URIs: %v", got.RedirectURIs)
+	}
+	for _, tt := range []struct {
+		name string
+		got  string
+		want string
+	}{
+		{"client_name", got.ClientName, "TRMNL ATProto"},
+		{"application_type", got.ApplicationType, "web"},
+		{"scope", got.Scope, "atproto"},
+		{"token_endpoint_auth_method", got.TokenEndpointAuthMethod, "private_key_jwt"},
+		{"token_endpoint_auth_signing_alg", got.TokenEndpointAuthSigningAlg, "ES256"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.got != tt.want {
+				t.Errorf("%s = %q, want %q", tt.name, tt.got, tt.want)
+			}
+		})
+	}
+	if want := []string{"authorization_code", "refresh_token"}; !slices.Equal(got.GrantTypes, want) {
+		t.Errorf("grant_types = %v, want %v", got.GrantTypes, want)
+	}
+	if want := []string{"code"}; !slices.Equal(got.ResponseTypes, want) {
+		t.Errorf("response_types = %v, want %v", got.ResponseTypes, want)
+	}
+	if !got.DPoPBoundAccessTokens {
+		t.Error("dpop_bound_access_tokens = false, want true")
 	}
 	if len(got.JWKS.Keys) != 1 {
 		t.Fatalf("JWKS has %d keys, want 1", len(got.JWKS.Keys))
