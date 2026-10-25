@@ -1,0 +1,58 @@
+package atproto
+
+import (
+	"crypto/ecdsa"
+	"fmt"
+	"strings"
+)
+
+type ClientMetadata struct {
+	ClientID                    string   `json:"client_id"`
+	ClientName                  string   `json:"client_name"`
+	ApplicationType             string   `json:"application_type"`
+	GrantTypes                  []string `json:"grant_types"`
+	ResponseTypes               []string `json:"response_types"`
+	RedirectURIs                []string `json:"redirect_uris"`
+	Scope                       string   `json:"scope"`
+	TokenEndpointAuthMethod     string   `json:"token_endpoint_auth_method"`
+	TokenEndpointAuthSigningAlg string   `json:"token_endpoint_auth_signing_alg"`
+	DPoPBoundAccessTokens       bool     `json:"dpop_bound_access_tokens"`
+	JWKS                        JWKS     `json:"jwks"`
+}
+
+type JWKS struct {
+	Keys []JWK `json:"keys"`
+}
+
+type JWK struct {
+	Kty string `json:"kty"`
+	Crv string `json:"crv"`
+	Kid string `json:"kid"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+}
+
+func NewClientMetadata(
+	baseURL string,
+	publicKey *ecdsa.PublicKey,
+) (*ClientMetadata, error) {
+	jwk, err := PublicJWK(publicKey, "signing-key")
+	if err != nil {
+		return nil, fmt.Errorf("client metadata: %w", err)
+	}
+
+	baseURL = strings.TrimRight(baseURL, "/")
+	return &ClientMetadata{
+		ClientID:                    baseURL + "/oauth/client-metadata.json",
+		ClientName:                  "TRMNL ATProto",
+		ApplicationType:             "web",
+		GrantTypes:                  []string{"authorization_code", "refresh_token"},
+		ResponseTypes:               []string{"code"},
+		RedirectURIs:                []string{baseURL + "/oauth/callback"},
+		Scope:                       "atproto",
+		TokenEndpointAuthMethod:     "private_key_jwt",
+		TokenEndpointAuthSigningAlg: "ES256",
+		DPoPBoundAccessTokens:       true,
+		JWKS:                        JWKS{Keys: []JWK{*jwk}},
+	}, nil
+}

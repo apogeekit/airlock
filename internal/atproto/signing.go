@@ -8,14 +8,6 @@ import (
 	"fmt"
 )
 
-type JWK struct {
-	Kty string `json:"kty"`
-	Crv string `json:"crv"`
-	Kid string `json:"kid"`
-	X   string `json:"x"`
-	Y   string `json:"y"`
-}
-
 const kty = "EC"
 const crv = "P-256"
 
