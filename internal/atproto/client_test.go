@@ -105,3 +105,25 @@ func TestNewClientMetadata(t *testing.T) {
 		t.Error("JSON contains the private signing scalar")
 	}
 }
+
+func TestParseProtectedResourceMetadata(t *testing.T) {
+	metadata, err := ParseProtectedResourceMetadata([]byte(`{"authorization_servers":["https://auth.example","https://other.example"]}`))
+	if err != nil {
+		t.Fatalf("parse metadata: %v", err)
+	}
+	want := []string{"https://auth.example", "https://other.example"}
+	if !slices.Equal(metadata.AuthorizationServers, want) {
+		t.Errorf("authorization servers = %v, want %v", metadata.AuthorizationServers, want)
+	}
+}
+
+func TestParseProtectedResourceMetadataInvalidJSON(t *testing.T) {
+	for _, data := range []string{``, `{`, `{"authorization_servers":123}`} {
+		t.Run(data, func(t *testing.T) {
+			metadata, err := ParseProtectedResourceMetadata([]byte(data))
+			if err == nil || metadata != nil {
+				t.Fatalf("got (%v, %v), want nil metadata and an error", metadata, err)
+			}
+		})
+	}
+}

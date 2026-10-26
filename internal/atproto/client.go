@@ -2,6 +2,7 @@ package atproto
 
 import (
 	"crypto/ecdsa"
+	"encoding/json"
 	"fmt"
 	"strings"
 )
@@ -55,4 +56,18 @@ func NewClientMetadata(
 		DPoPBoundAccessTokens:       true,
 		JWKS:                        JWKS{Keys: []JWK{*jwk}},
 	}, nil
+}
+
+type ProtectedResourceMetadata struct {
+	AuthorizationServers []string `json:"authorization_servers"`
+}
+
+func ParseProtectedResourceMetadata(
+	data []byte,
+) (*ProtectedResourceMetadata, error) {
+	var metadata ProtectedResourceMetadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, fmt.Errorf("protected resource metadata: %w", err)
+	}
+	return &metadata, nil
 }
