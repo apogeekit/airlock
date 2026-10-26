@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -68,6 +69,16 @@ func ParseProtectedResourceMetadata(
 	var metadata ProtectedResourceMetadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("protected resource metadata: %w", err)
+	}
+	if len(metadata.AuthorizationServers) != 1 {
+		return nil, fmt.Errorf("protected resource metadata: expected exactly one authorization server, got %d", len(metadata.AuthorizationServers))
+	}
+	serverURL, err := url.Parse(metadata.AuthorizationServers[0])
+	if err != nil {
+		return nil, fmt.Errorf("protected resource metadata: invalid authorization server URL: %w", err)
+	}
+	if serverURL.Scheme == "" || serverURL.Host == "" {
+		return nil, fmt.Errorf("protected resource metadata: authorization server must be a fully qualified URL")
 	}
 	return &metadata, nil
 }

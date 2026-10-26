@@ -107,13 +107,52 @@ func TestNewClientMetadata(t *testing.T) {
 }
 
 func TestParseProtectedResourceMetadata(t *testing.T) {
-	metadata, err := ParseProtectedResourceMetadata([]byte(`{"authorization_servers":["https://auth.example","https://other.example"]}`))
+	metadata, err := ParseProtectedResourceMetadata([]byte(`{"authorization_servers":["https://auth.example"]}`))
 	if err != nil {
 		t.Fatalf("parse metadata: %v", err)
 	}
-	want := []string{"https://auth.example", "https://other.example"}
+	want := []string{"https://auth.example"}
 	if !slices.Equal(metadata.AuthorizationServers, want) {
 		t.Errorf("authorization servers = %v, want %v", metadata.AuthorizationServers, want)
+	}
+}
+
+func TestParseProtectedResourceMetadataAuthorizationServerCount(t *testing.T) {
+	for _, data := range []string{
+		`{}`,
+		`{"authorization_servers":null}`,
+		`{"authorization_servers":[]}`,
+		`{"authorization_servers":["https://auth.example","https://other.example"]}`,
+	} {
+		t.Run(data, func(t *testing.T) {
+			metadata, err := ParseProtectedResourceMetadata([]byte(data))
+			if err == nil || metadata != nil {
+				t.Fatalf("got (%v, %v), want nil metadata and an error", metadata, err)
+			}
+		})
+	}
+}
+
+func TestParseProtectedResourceMetadataInvalidURL(t *testing.T) {
+	for _, address := range []string{
+		"",
+		"auth.example",
+		"/relative/path",
+		"//auth.example",
+		"https:",
+		"https:///path",
+		"https://auth.example/%zz",
+	} {
+		t.Run(address, func(t *testing.T) {
+			data, err := json.Marshal(ProtectedResourceMetadata{AuthorizationServers: []string{address}})
+			if err != nil {
+				t.Fatalf("marshal metadata: %v", err)
+			}
+			metadata, err := ParseProtectedResourceMetadata(data)
+			if err == nil || metadata != nil {
+				t.Fatalf("got (%v, %v), want nil metadata and an error", metadata, err)
+			}
+		})
 	}
 }
 
