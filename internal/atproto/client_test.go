@@ -133,6 +133,28 @@ func TestParseProtectedResourceMetadataAuthorizationServerCount(t *testing.T) {
 	}
 }
 
+func TestParseProtectedResourceMetadataValidURL(t *testing.T) {
+	for _, address := range []string{
+		"https://auth.example",
+		"https://auth.example:8443",
+		"https://[::1]:8443",
+	} {
+		t.Run(address, func(t *testing.T) {
+			data, err := json.Marshal(ProtectedResourceMetadata{AuthorizationServers: []string{address}})
+			if err != nil {
+				t.Fatalf("marshal metadata: %v", err)
+			}
+			metadata, err := ParseProtectedResourceMetadata(data)
+			if err != nil {
+				t.Fatalf("parse metadata: %v", err)
+			}
+			if metadata.AuthorizationServers[0] != address {
+				t.Errorf("authorization server = %q, want %q", metadata.AuthorizationServers[0], address)
+			}
+		})
+	}
+}
+
 func TestParseProtectedResourceMetadataInvalidURL(t *testing.T) {
 	for _, address := range []string{
 		"",
@@ -142,6 +164,16 @@ func TestParseProtectedResourceMetadataInvalidURL(t *testing.T) {
 		"https:",
 		"https:///path",
 		"https://auth.example/%zz",
+		"http://auth.example",
+		"https://:8443",
+		"https://user@auth.example",
+		"https://user:password@auth.example",
+		"https://auth.example/",
+		"https://auth.example/path",
+		"https://auth.example?key=value",
+		"https://auth.example?",
+		"https://auth.example#fragment",
+		"https://auth.example:443",
 	} {
 		t.Run(address, func(t *testing.T) {
 			data, err := json.Marshal(ProtectedResourceMetadata{AuthorizationServers: []string{address}})

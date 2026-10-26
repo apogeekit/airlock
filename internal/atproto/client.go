@@ -77,8 +77,14 @@ func ParseProtectedResourceMetadata(
 	if err != nil {
 		return nil, fmt.Errorf("protected resource metadata: invalid authorization server URL: %w", err)
 	}
-	if serverURL.Scheme == "" || serverURL.Host == "" {
-		return nil, fmt.Errorf("protected resource metadata: authorization server must be a fully qualified URL")
+	if serverURL.Scheme != "https" || serverURL.Hostname() == "" {
+		return nil, fmt.Errorf("protected resource metadata: authorization server must be an HTTPS URL with a hostname")
+	}
+	if serverURL.User != nil || serverURL.Path != "" || serverURL.RawQuery != "" || serverURL.Fragment != "" || serverURL.ForceQuery {
+		return nil, fmt.Errorf("protected resource metadata: authorization server URL must not contain user information, a path, a query, or a fragment")
+	}
+	if serverURL.Port() == "443" {
+		return nil, fmt.Errorf("protected resource metadata: authorization server URL must not explicitly specify port 443")
 	}
 	return &metadata, nil
 }
