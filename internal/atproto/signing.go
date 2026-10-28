@@ -21,16 +21,11 @@ func (j JWK) KeyID() string {
 	return base64.RawURLEncoding.EncodeToString(hash[:])
 }
 
-func PublicJWK(key *ecdsa.PublicKey) (*JWK, error) {
-	if key == nil {
-		return nil, fmt.Errorf("public JWK: key is nil")
-	}
-	if key.Curve != elliptic.P256() {
-		return nil, fmt.Errorf("public JWK: key must use P-256")
-	}
-
-	if key.X == nil || key.Y == nil {
-		return nil, fmt.Errorf("public JWK: key coordinates must not be nil")
+// PublicJWK constructs a P-256 JWK from an uncompressed SEC 1 public key.
+func PublicJWK(publicKeySEC1 []byte) (*JWK, error) {
+	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), publicKeySEC1)
+	if err != nil {
+		return nil, fmt.Errorf("public JWK: parse P-256 public key: %w", err)
 	}
 
 	keyBytes, err := key.Bytes()

@@ -1,7 +1,6 @@
 package atproto
 
 import (
-	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -34,11 +33,12 @@ type JWK struct {
 	Y   string `json:"y"`
 }
 
+// NewClientMetadata builds OAuth metadata using an uncompressed SEC 1 P-256 public key.
 func NewClientMetadata(
 	baseURL string,
-	publicKey *ecdsa.PublicKey,
+	publicKeySEC1 []byte,
 ) (*ClientMetadata, error) {
-	jwk, err := PublicJWK(publicKey)
+	jwk, err := PublicJWK(publicKeySEC1)
 	if err != nil {
 		return nil, fmt.Errorf("client metadata: %w", err)
 	}

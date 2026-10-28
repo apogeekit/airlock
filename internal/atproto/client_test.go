@@ -16,7 +16,11 @@ func TestNewClientMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("generate signing key: %v", err)
 	}
-	metadata, err := NewClientMetadata("https://backend.example", &key.PublicKey)
+	keyBytes, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatalf("encode public key: %v", err)
+	}
+	metadata, err := NewClientMetadata("https://backend.example", keyBytes)
 	if err != nil {
 		t.Fatalf("create metadata: %v", err)
 	}
@@ -83,8 +87,8 @@ func TestNewClientMetadata(t *testing.T) {
 		"kty": "EC",
 		"crv": "P-256",
 		"kid": metadata.JWKS.Keys[0].KeyID(),
-		"x":   base64.RawURLEncoding.EncodeToString(key.X.FillBytes(make([]byte, 32))),
-		"y":   base64.RawURLEncoding.EncodeToString(key.Y.FillBytes(make([]byte, 32))),
+		"x":   base64.RawURLEncoding.EncodeToString(keyBytes[1:33]),
+		"y":   base64.RawURLEncoding.EncodeToString(keyBytes[33:65]),
 	}
 	if len(publicKey) != len(want) {
 		t.Errorf("JWK has %d fields, want only the %d public fields", len(publicKey), len(want))
