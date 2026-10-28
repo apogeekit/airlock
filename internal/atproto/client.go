@@ -59,7 +59,11 @@ func NewClientMetadata(
 	}, nil
 }
 
+// References:
+// https://www.rfc-editor.org/info/rfc9728/
+// https://atproto.com/specs/oauth#server-metadata
 type ProtectedResourceMetadata struct {
+	Resource             string   `json:"resource"`
 	AuthorizationServers []string `json:"authorization_servers"`
 }
 
@@ -69,6 +73,16 @@ func ParseProtectedResourceMetadata(
 	var metadata ProtectedResourceMetadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("protected resource metadata: %w", err)
+	}
+	resourceURL, err := url.Parse(metadata.Resource)
+	if err != nil {
+		return nil, fmt.Errorf("protected resource metadata: invalid resource URL: %w", err)
+	}
+	if resourceURL.Scheme != "https" || resourceURL.Hostname() == "" {
+		return nil, fmt.Errorf("protected resource metadata: resource must be an HTTPS URL with a hostname")
+	}
+	if strings.Contains(metadata.Resource, "#") {
+		return nil, fmt.Errorf("protected resource metadata: resource URL must not contain a fragment")
 	}
 	if len(metadata.AuthorizationServers) != 1 {
 		return nil, fmt.Errorf("protected resource metadata: expected exactly one authorization server, got %d", len(metadata.AuthorizationServers))
