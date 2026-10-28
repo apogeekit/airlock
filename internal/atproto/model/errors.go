@@ -1,4 +1,4 @@
-package atproto
+package model
 
 import "errors"
 
