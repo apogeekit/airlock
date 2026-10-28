@@ -67,6 +67,32 @@ type ProtectedResourceMetadata struct {
 	AuthorizationServers []string `json:"authorization_servers"`
 }
 
+// Validate checks the resource URL and requires an exact match with the expected
+// resource URL, without URL normalization.
+func (m ProtectedResourceMetadata) Validate(expectedResourceURL string) error {
+	if err := validateResourceURL(m.Resource); err != nil {
+		return err
+	}
+	if m.Resource != expectedResourceURL {
+		return fmt.Errorf("protected resource metadata: resource URL %q does not match expected resource URL %q", m.Resource, expectedResourceURL)
+	}
+	return nil
+}
+
+func validateResourceURL(resource string) error {
+	resourceURL, err := url.Parse(resource)
+	if err != nil {
+		return fmt.Errorf("protected resource metadata: invalid resource URL: %w", err)
+	}
+	if resourceURL.Scheme != "https" || resourceURL.Hostname() == "" {
+		return fmt.Errorf("protected resource metadata: resource must be an HTTPS URL with a hostname")
+	}
+	if strings.Contains(resource, "#") {
+		return fmt.Errorf("protected resource metadata: resource URL must not contain a fragment")
+	}
+	return nil
+}
+
 func ParseProtectedResourceMetadata(
 	data []byte,
 ) (*ProtectedResourceMetadata, error) {
@@ -74,15 +100,8 @@ func ParseProtectedResourceMetadata(
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, fmt.Errorf("protected resource metadata: %w", err)
 	}
-	resourceURL, err := url.Parse(metadata.Resource)
-	if err != nil {
-		return nil, fmt.Errorf("protected resource metadata: invalid resource URL: %w", err)
-	}
-	if resourceURL.Scheme != "https" || resourceURL.Hostname() == "" {
-		return nil, fmt.Errorf("protected resource metadata: resource must be an HTTPS URL with a hostname")
-	}
-	if strings.Contains(metadata.Resource, "#") {
-		return nil, fmt.Errorf("protected resource metadata: resource URL must not contain a fragment")
+	if err := validateResourceURL(metadata.Resource); err != nil {
+		return nil, err
 	}
 	if len(metadata.AuthorizationServers) != 1 {
 		return nil, fmt.Errorf("protected resource metadata: expected exactly one authorization server, got %d", len(metadata.AuthorizationServers))

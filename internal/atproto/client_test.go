@@ -110,6 +110,39 @@ func TestNewClientMetadata(t *testing.T) {
 	}
 }
 
+func TestProtectedResourceMetadataValidate(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		resource string
+		expected string
+		wantErr  bool
+	}{
+		{name: "matching origin", resource: "https://resource.example", expected: "https://resource.example"},
+		{name: "matching path and query", resource: "https://resource.example:8443/path?key=value", expected: "https://resource.example:8443/path?key=value"},
+		{name: "different host", resource: "https://resource.example", expected: "https://other.example", wantErr: true},
+		{name: "different path", resource: "https://resource.example/path", expected: "https://resource.example/other", wantErr: true},
+		{name: "different query", resource: "https://resource.example?key=value", expected: "https://resource.example?key=other", wantErr: true},
+		{name: "trailing slash", resource: "https://resource.example/", expected: "https://resource.example", wantErr: true},
+		{name: "explicit default port", resource: "https://resource.example:443", expected: "https://resource.example", wantErr: true},
+		{name: "host case", resource: "https://RESOURCE.example", expected: "https://resource.example", wantErr: true},
+		{name: "empty expected URL", resource: "https://resource.example", wantErr: true},
+		{name: "empty resource", wantErr: true},
+		{name: "relative URL", resource: "/path", expected: "/path", wantErr: true},
+		{name: "HTTP URL", resource: "http://resource.example", expected: "http://resource.example", wantErr: true},
+		{name: "missing hostname", resource: "https:///path", expected: "https:///path", wantErr: true},
+		{name: "invalid escape", resource: "https://resource.example/%zz", expected: "https://resource.example/%zz", wantErr: true},
+		{name: "fragment", resource: "https://resource.example#fragment", expected: "https://resource.example#fragment", wantErr: true},
+		{name: "empty fragment", resource: "https://resource.example#", expected: "https://resource.example#", wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			metadata := ProtectedResourceMetadata{Resource: tt.resource}
+			if err := metadata.Validate(tt.expected); (err != nil) != tt.wantErr {
+				t.Errorf("Validate(%q) = %v, want error: %v", tt.expected, err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestParseProtectedResourceMetadata(t *testing.T) {
 	metadata, err := ParseProtectedResourceMetadata([]byte(`{"resource":"https://resource.example","authorization_servers":["https://auth.example"]}`))
 	if err != nil {
