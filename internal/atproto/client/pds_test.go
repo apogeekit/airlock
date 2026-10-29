@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
@@ -211,6 +212,27 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 				t.Error("response body was not closed")
 			}
 		})
+	}
+}
+
+func TestFetchProtectedResourceMetadataDefaultTimeout(t *testing.T) {
+	started := time.Now()
+	client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		deadline, ok := req.Context().Deadline()
+		if !ok {
+			t.Fatal("request context has no deadline")
+		}
+		if deadline.Before(started.Add(9*time.Second)) || deadline.After(time.Now().Add(10*time.Second)) {
+			t.Fatalf("request deadline = %v, want approximately 10 seconds from start", deadline)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`)),
+		}, nil
+	}))}
+	if _, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example"); err != nil {
+		t.Fatal(err)
 	}
 }
 
