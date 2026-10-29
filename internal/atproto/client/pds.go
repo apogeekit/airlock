@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -46,12 +47,22 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 		return nil, fmt.Errorf("fetch protected resource metadata: unexpected HTTP status %s", resp.Status)
 	}
 
+	contentType := resp.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	if err != nil || mediaType != "application/json" {
+		return nil, fmt.Errorf("fetch protected resource metadata: expected Content-Type application/json, got %q", contentType)
+	}
+
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: read response: %w", err)
 	}
 	metadata, err := model.ParseProtectedResourceMetadata(data)
 	if err != nil {
+		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
+	}
+	expectedResourceURL := strings.TrimSuffix(endpoint, metadataPath)
+	if err := metadata.Validate(expectedResourceURL); err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
 	}
 	return metadata, nil

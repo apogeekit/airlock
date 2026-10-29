@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,7 @@ import (
 func TestFetchProtectedResourceMetadata(t *testing.T) {
 	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
 		t.Run(suffix, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/.well-known/oauth-protected-resource" {
 					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 				}
@@ -21,7 +22,7 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 					t.Errorf("Accept = %q, want application/json", got)
 				}
 				w.Header().Set("Content-Type", "application/json")
-				io.WriteString(w, `{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`)
+				fmt.Fprintf(w, `{"resource":"https://%s","authorization_servers":["https://auth.example"]}`, r.Host)
 			}))
 			defer server.Close()
 
@@ -30,8 +31,29 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if metadata.Resource != "https://pds.example" || len(metadata.AuthorizationServers) != 1 || metadata.AuthorizationServers[0] != "https://auth.example" {
+			if metadata.Resource != server.URL || len(metadata.AuthorizationServers) != 1 || metadata.AuthorizationServers[0] != "https://auth.example" {
 				t.Fatalf("unexpected metadata: %+v", metadata)
+			}
+		})
+	}
+}
+
+func TestFetchProtectedResourceMetadataResourceMismatch(t *testing.T) {
+	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
+		t.Run(suffix, func(t *testing.T) {
+			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"resource":"https://other.example","authorization_servers":["https://auth.example"]}`)),
+				}, nil
+			})}}
+			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example"+suffix)
+			if err == nil || metadata != nil {
+				t.Fatalf("got (%+v, %v), want nil metadata and a resource mismatch error", metadata, err)
+			}
+			if !strings.Contains(err.Error(), "does not match expected resource URL") {
+				t.Fatalf("unexpected error: %v", err)
 			}
 		})
 	}
@@ -50,6 +72,7 @@ func TestFetchProtectedResourceMetadataResponseErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tt.status)
 				io.WriteString(w, tt.body)
 			}))
@@ -81,7 +104,7 @@ func (b *failingBody) Close() error             { b.closed = true; return nil }
 func TestFetchProtectedResourceMetadataReadError(t *testing.T) {
 	body := &failingBody{}
 	client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
 	})}}
 	metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
 	if !errors.Is(err, io.ErrUnexpectedEOF) || metadata != nil {
@@ -89,6 +112,41 @@ func TestFetchProtectedResourceMetadataReadError(t *testing.T) {
 	}
 	if !body.closed {
 		t.Error("response body was not closed")
+	}
+}
+
+func TestFetchProtectedResourceMetadataContentType(t *testing.T) {
+	for _, tt := range []struct {
+		contentType string
+		valid       bool
+	}{
+		{"application/json", true},
+		{"application/json; charset=utf-8", true},
+		{"Application/JSON", true},
+		{"", false},
+		{"text/plain", false},
+		{"text/html", false},
+		{"application/jsonp", false},
+		{"application/json; charset", false},
+	} {
+		t.Run(tt.contentType, func(t *testing.T) {
+			body := io.NopCloser(strings.NewReader(`{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`))
+			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {tt.contentType}},
+					Body:       body,
+				}, nil
+			})}}
+			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
+			if tt.valid {
+				if err != nil || metadata == nil {
+					t.Fatalf("got (%+v, %v), want valid metadata", metadata, err)
+				}
+			} else if err == nil || metadata != nil || !strings.Contains(err.Error(), "expected Content-Type application/json") {
+				t.Fatalf("got (%+v, %v), want Content-Type error", metadata, err)
+			}
+		})
 	}
 }
 
