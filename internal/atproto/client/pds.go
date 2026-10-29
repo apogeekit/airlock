@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
+	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
 // Protected resource metadata is a small JSON document. Bound reads even when
@@ -16,11 +17,9 @@ import (
 const maxProtectedResourceMetadataSize = 1 << 20 // 1 MiB
 
 type PDSClient struct {
-	client *http.Client
+	client *httpclient.Client
 }
 
-// FetchProtectedResourceMetadata fetches and parses the PDS's OAuth metadata.
-// pdsURL may be a PDS base URL or the full well-known metadata endpoint.
 func (p *PDSClient) FetchProtectedResourceMetadata(
 	ctx context.Context,
 	pdsURL string,
@@ -39,7 +38,7 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 
 	httpClient := p.client
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = httpclient.New()
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

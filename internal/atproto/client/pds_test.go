@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
 func TestFetchProtectedResourceMetadata(t *testing.T) {
@@ -26,7 +28,7 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := &PDSClient{client: server.Client()}
+			client := &PDSClient{client: httpclient.NewWithTransport(server.Client().Transport)}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), server.URL+suffix)
 			if err != nil {
 				t.Fatal(err)
@@ -41,13 +43,13 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 func TestFetchProtectedResourceMetadataResourceMismatch(t *testing.T) {
 	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
 		t.Run(suffix, func(t *testing.T) {
-			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": {"application/json"}},
 					Body:       io.NopCloser(strings.NewReader(`{"resource":"https://other.example","authorization_servers":["https://auth.example"]}`)),
 				}, nil
-			})}}
+			}))}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example"+suffix)
 			if err == nil || metadata != nil {
 				t.Fatalf("got (%+v, %v), want nil metadata and a resource mismatch error", metadata, err)
@@ -78,7 +80,6 @@ func TestFetchProtectedResourceMetadataResponseErrors(t *testing.T) {
 			}))
 			defer server.Close()
 
-			// A zero-value client uses http.DefaultClient.
 			client := &PDSClient{}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), server.URL)
 			if err == nil || metadata != nil {
@@ -103,9 +104,9 @@ func (b *failingBody) Close() error             { b.closed = true; return nil }
 
 func TestFetchProtectedResourceMetadataReadError(t *testing.T) {
 	body := &failingBody{}
-	client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
-	})}}
+	}))}
 	metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
 	if !errors.Is(err, io.ErrUnexpectedEOF) || metadata != nil {
 		t.Fatalf("got (%+v, %v), want nil metadata and read error", metadata, err)
@@ -131,13 +132,13 @@ func TestFetchProtectedResourceMetadataContentType(t *testing.T) {
 	} {
 		t.Run(tt.contentType, func(t *testing.T) {
 			body := io.NopCloser(strings.NewReader(`{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`))
-			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": {tt.contentType}},
 					Body:       body,
 				}, nil
-			})}}
+			}))}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
 			if tt.valid {
 				if err != nil || metadata == nil {
@@ -187,14 +188,14 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 				strings.NewReader(document),
 				strings.NewReader(strings.Repeat(" ", tt.size-len(document))),
 			)}
-			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode:    http.StatusOK,
 					Header:        http.Header{"Content-Type": {"application/json"}},
 					ContentLength: tt.contentLength,
 					Body:          body,
 				}, nil
-			})}}
+			}))}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
 			if tt.size <= maxProtectedResourceMetadataSize {
 				if err != nil || metadata == nil {
@@ -226,9 +227,9 @@ func TestFetchProtectedResourceMetadataRequestErrors(t *testing.T) {
 	}
 
 	transportErr := errors.New("transport failure")
-	client.client = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client.client = httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, transportErr
-	})}
+	}))
 	if _, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example"); !errors.Is(err, transportErr) {
 		t.Fatalf("got %v, want transport failure", err)
 	} else if !strings.Contains(err.Error(), "fetch protected resource metadata") {
