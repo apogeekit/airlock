@@ -150,6 +150,69 @@ func TestFetchProtectedResourceMetadataContentType(t *testing.T) {
 	}
 }
 
+type trackedMetadataBody struct {
+	io.Reader
+	bytesRead int
+	closed    bool
+}
+
+func (b *trackedMetadataBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.bytesRead += n
+	return n, err
+}
+
+func (b *trackedMetadataBody) Close() error {
+	b.closed = true
+	return nil
+}
+
+func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
+	const document = `{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`
+	for _, tt := range []struct {
+		name          string
+		size          int
+		contentLength int64
+	}{
+		{"below limit", maxProtectedResourceMetadataSize - 1, -1},
+		{"exactly at limit", maxProtectedResourceMetadataSize, -1},
+		{"one byte over limit", maxProtectedResourceMetadataSize + 1, -1},
+		{"oversized unknown length", maxProtectedResourceMetadataSize * 2, -1},
+		{"oversized declared length", maxProtectedResourceMetadataSize * 2, maxProtectedResourceMetadataSize * 2},
+		{"oversized misleading length", maxProtectedResourceMetadataSize * 2, int64(len(document))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Padding keeps the JSON valid so rejection must be due to size.
+			body := &trackedMetadataBody{Reader: io.MultiReader(
+				strings.NewReader(document),
+				strings.NewReader(strings.Repeat(" ", tt.size-len(document))),
+			)}
+			client := &PDSClient{client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        http.Header{"Content-Type": {"application/json"}},
+					ContentLength: tt.contentLength,
+					Body:          body,
+				}, nil
+			})}}
+			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
+			if tt.size <= maxProtectedResourceMetadataSize {
+				if err != nil || metadata == nil {
+					t.Fatalf("got (%+v, %v), want valid metadata", metadata, err)
+				}
+			} else if err == nil || metadata != nil || !strings.Contains(err.Error(), "response body exceeds") {
+				t.Fatalf("got (%+v, %v), want response size error", metadata, err)
+			}
+			if body.bytesRead > maxProtectedResourceMetadataSize+1 {
+				t.Errorf("read %d bytes, exceeding bounded read", body.bytesRead)
+			}
+			if !body.closed {
+				t.Error("response body was not closed")
+			}
+		})
+	}
+}
+
 func TestFetchProtectedResourceMetadataRequestErrors(t *testing.T) {
 	client := &PDSClient{}
 	if _, err := client.FetchProtectedResourceMetadata(context.Background(), "://invalid"); err == nil {

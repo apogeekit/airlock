@@ -11,6 +11,10 @@ import (
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
 )
 
+// Protected resource metadata is a small JSON document. Bound reads even when
+// the upstream omits Content-Length or streams a decompressed response.
+const maxProtectedResourceMetadataSize = 1 << 20 // 1 MiB
+
 type PDSClient struct {
 	client *http.Client
 }
@@ -53,9 +57,12 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 		return nil, fmt.Errorf("fetch protected resource metadata: expected Content-Type application/json, got %q", contentType)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProtectedResourceMetadataSize+1))
 	if err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: read response: %w", err)
+	}
+	if len(data) > maxProtectedResourceMetadataSize {
+		return nil, fmt.Errorf("fetch protected resource metadata: response body exceeds %d bytes", maxProtectedResourceMetadataSize)
 	}
 	metadata, err := model.ParseProtectedResourceMetadata(data)
 	if err != nil {
