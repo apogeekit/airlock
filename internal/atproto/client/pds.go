@@ -1,0 +1,58 @@
+package client
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
+)
+
+type PDSClient struct {
+	client *http.Client
+}
+
+// FetchProtectedResourceMetadata fetches and parses the PDS's OAuth metadata.
+// pdsURL may be a PDS base URL or the full well-known metadata endpoint.
+func (p *PDSClient) FetchProtectedResourceMetadata(
+	ctx context.Context,
+	pdsURL string,
+) (*model.ProtectedResourceMetadata, error) {
+	const metadataPath = "/.well-known/oauth-protected-resource"
+	endpoint := strings.TrimRight(pdsURL, "/")
+	if !strings.HasSuffix(endpoint, metadataPath) {
+		endpoint += metadataPath
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("fetch protected resource metadata: create request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	httpClient := p.client
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch protected resource metadata: unexpected HTTP status %s", resp.Status)
+	}
+
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("fetch protected resource metadata: read response: %w", err)
+	}
+	metadata, err := model.ParseProtectedResourceMetadata(data)
+	if err != nil {
+		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
+	}
+	return metadata, nil
+}
