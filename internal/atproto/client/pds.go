@@ -38,7 +38,7 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 
 	httpClient := p.client
 	if httpClient == nil {
-		httpClient = httpclient.New()
+		httpClient = httpclient.NewHttpClient(nil)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

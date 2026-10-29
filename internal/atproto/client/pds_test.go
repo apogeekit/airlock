@@ -29,7 +29,7 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := &PDSClient{client: httpclient.NewWithTransport(server.Client().Transport)}
+			client := &PDSClient{client: httpclient.NewHttpClient(server.Client().Transport)}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), server.URL+suffix)
 			if err != nil {
 				t.Fatal(err)
@@ -44,7 +44,7 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 func TestFetchProtectedResourceMetadataResourceMismatch(t *testing.T) {
 	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
 		t.Run(suffix, func(t *testing.T) {
-			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": {"application/json"}},
@@ -74,14 +74,14 @@ func TestFetchProtectedResourceMetadataResponseErrors(t *testing.T) {
 		{"invalid metadata", http.StatusOK, `{"resource":"https://pds.example","authorization_servers":[]}`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tt.status)
 				io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
 
-			client := &PDSClient{}
+			client := &PDSClient{client: httpclient.NewHttpClient(server.Client().Transport)}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), server.URL)
 			if err == nil || metadata != nil {
 				t.Fatalf("got (%+v, %v), want nil metadata and an error", metadata, err)
@@ -105,7 +105,7 @@ func (b *failingBody) Close() error             { b.closed = true; return nil }
 
 func TestFetchProtectedResourceMetadataReadError(t *testing.T) {
 	body := &failingBody{}
-	client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: body}, nil
 	}))}
 	metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
@@ -133,7 +133,7 @@ func TestFetchProtectedResourceMetadataContentType(t *testing.T) {
 	} {
 		t.Run(tt.contentType, func(t *testing.T) {
 			body := io.NopCloser(strings.NewReader(`{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`))
-			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     http.Header{"Content-Type": {tt.contentType}},
@@ -189,7 +189,7 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 				strings.NewReader(document),
 				strings.NewReader(strings.Repeat(" ", tt.size-len(document))),
 			)}
-			client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode:    http.StatusOK,
 					Header:        http.Header{"Content-Type": {"application/json"}},
@@ -217,7 +217,7 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 
 func TestFetchProtectedResourceMetadataDefaultTimeout(t *testing.T) {
 	started := time.Now()
-	client := &PDSClient{client: httpclient.NewWithTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		deadline, ok := req.Context().Deadline()
 		if !ok {
 			t.Fatal("request context has no deadline")
@@ -249,7 +249,7 @@ func TestFetchProtectedResourceMetadataRequestErrors(t *testing.T) {
 	}
 
 	transportErr := errors.New("transport failure")
-	client.client = httpclient.NewWithTransport(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client.client = httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return nil, transportErr
 	}))
 	if _, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example"); !errors.Is(err, transportErr) {
