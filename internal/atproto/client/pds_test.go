@@ -15,7 +15,7 @@ import (
 )
 
 func TestFetchProtectedResourceMetadata(t *testing.T) {
-	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
+	for _, suffix := range []string{"", "/"} {
 		t.Run(suffix, func(t *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/.well-known/oauth-protected-resource" {
@@ -42,7 +42,7 @@ func TestFetchProtectedResourceMetadata(t *testing.T) {
 }
 
 func TestFetchProtectedResourceMetadataResourceMismatch(t *testing.T) {
-	for _, suffix := range []string{"", "/", "/.well-known/oauth-protected-resource"} {
+	for _, suffix := range []string{"", "/"} {
 		t.Run(suffix, func(t *testing.T) {
 			client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
@@ -57,6 +57,38 @@ func TestFetchProtectedResourceMetadataResourceMismatch(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), "does not match expected resource URL") {
 				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestFetchProtectedResourceMetadataInvalidOrigin(t *testing.T) {
+	for _, raw := range []string{
+		"",
+		"://invalid",
+		"pds.example",
+		"//pds.example",
+		"http://pds.example",
+		"https:///",
+		"https:pds.example",
+		"https://user:pass@pds.example",
+		"https://pds.example/path",
+		"https://pds.example//",
+		"https://pds.example/%2F",
+		"https://pds.example/.well-known/oauth-protected-resource",
+		"https://pds.example?foo=bar",
+		"https://pds.example?",
+		"https://pds.example#section",
+		"https://pds.example#",
+	} {
+		t.Run(raw, func(t *testing.T) {
+			client := &PDSClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("invalid origin must not cause an HTTP request")
+				return nil, errors.New("unexpected HTTP request")
+			}))}
+			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), raw)
+			if err == nil || metadata != nil || !strings.Contains(err.Error(), "invalid PDS origin") {
+				t.Fatalf("got (%+v, %v), want nil metadata and invalid PDS origin error", metadata, err)
 			}
 		})
 	}
