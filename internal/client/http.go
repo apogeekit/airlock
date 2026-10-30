@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"time"
 )
 
@@ -49,4 +50,45 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		},
 	}
 	return httpClient.Do(req)
+}
+
+// Block IANA special-use ranges, including globally reachable exceptions.
+var blockedIPPrefixes = [...]netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // This network.
+	netip.MustParsePrefix("100.64.0.0/10"),   // Shared address space (CGNAT).
+	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments.
+	netip.MustParsePrefix("192.0.2.0/24"),    // Documentation.
+	netip.MustParsePrefix("192.88.99.0/24"),  // Deprecated 6to4 relay anycast.
+	netip.MustParsePrefix("198.18.0.0/15"),   // Benchmarking.
+	netip.MustParsePrefix("198.51.100.0/24"), // Documentation.
+	netip.MustParsePrefix("203.0.113.0/24"),  // Documentation.
+	netip.MustParsePrefix("240.0.0.0/4"),     // Reserved, including limited broadcast.
+	netip.MustParsePrefix("2001::/23"),       // IETF protocol assignments, including Teredo.
+	netip.MustParsePrefix("2001:db8::/32"),   // Documentation.
+	netip.MustParsePrefix("2002::/16"),       // 6to4 (can embed non-public IPv4).
+	netip.MustParsePrefix("3fff::/20"),       // Documentation.
+}
+
+var publicIPv6Prefix = netip.MustParsePrefix("2000::/3")
+
+// IsAllowedIP reports whether addr is a public, non-special-use destination.
+// Apply to the actual dial destination to prevent DNS rebinding.
+func IsAllowedIP(addr netip.Addr) bool {
+	// Check zones before Unmap discards them.
+	if !addr.IsValid() || addr.Zone() != "" {
+		return false
+	}
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() {
+		return false
+	}
+	if addr.Is6() && !publicIPv6Prefix.Contains(addr) {
+		return false
+	}
+	for _, prefix := range blockedIPPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
+	}
+	return true
 }
