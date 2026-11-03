@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"time"
@@ -17,51 +18,20 @@ var (
 	ErrHTTPSRequired = errors.New("HTTP requests must use HTTPS")
 )
 
-// IPResolver resolves hostnames to IP addresses.
-// It is implemented by *net.Resolver.
+// IPResolver is the subset of net.Resolver used for destination validation.
 type IPResolver interface {
 	LookupNetIP(ctx context.Context, network string, host string) ([]netip.Addr, error)
 }
 
-// ResolveAllowedIPs resolves hostname and rejects the entire result if any
-// address is not a public, non-special-use destination. Callers must dial the
-// returned addresses directly rather than resolve hostname again.
-func ResolveAllowedIPs(ctx context.Context, resolver IPResolver, hostname string) ([]netip.Addr, error) {
-	if resolver == nil {
-		return nil, errors.New("IP resolver is required")
-	}
-	addrs, err := resolver.LookupNetIP(ctx, "ip", hostname)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %q: %w", hostname, err)
-	}
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("resolve %q: no IP addresses found", hostname)
-	}
-	for _, addr := range addrs {
-		if !IsAllowedIP(addr) {
-			return nil, fmt.Errorf("resolve %q: disallowed IP address %s", hostname, addr)
-		}
-	}
-	return addrs, nil
-}
-
 type Client struct {
 	transport http.RoundTripper
+	resolver  IPResolver
 }
 
-// NewHttpClient creates an HTTPS-only client with a default timeout and no redirects.
+// NewHttpClient requires HTTPS and disables redirects.
 // A nil transport uses http.DefaultTransport.
 func NewHttpClient(transport http.RoundTripper) *Client {
-	return &Client{transport: transport}
-}
-
-// requireHTTPS also applies to initial requests, which CheckRedirect never sees.
-func requireHTTPS(req *http.Request) error {
-	if req != nil && req.URL != nil && req.URL.Scheme != "https" {
-		slog.WarnContext(req.Context(), "Rejected non-HTTPS request", "scheme", req.URL.Scheme, "host", req.URL.Hostname())
-		return ErrHTTPSRequired
-	}
-	return nil
+	return &Client{transport: transport, resolver: net.DefaultResolver}
 }
 
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
@@ -82,7 +52,36 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return httpClient.Do(req)
 }
 
-// Block IANA special-use ranges, including globally reachable exceptions.
+// ResolveAllowedIPs rejects empty results or any disallowed address.
+// Dial the returned IPs directly; resolving again allows DNS rebinding.
+func (c *Client) ResolveAllowedIPs(ctx context.Context, hostname string) ([]netip.Addr, error) {
+	if c.resolver == nil {
+		return nil, errors.New("IP resolver is required")
+	}
+	addrs, err := c.resolver.LookupNetIP(ctx, "ip", hostname)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %q: %w", hostname, err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("resolve %q: no IP addresses found", hostname)
+	}
+	for _, addr := range addrs {
+		if !IsAllowedIP(addr) {
+			return nil, fmt.Errorf("resolve %q: disallowed IP address %s", hostname, addr)
+		}
+	}
+	return addrs, nil
+}
+
+func requireHTTPS(req *http.Request) error {
+	if req != nil && req.URL != nil && req.URL.Scheme != "https" {
+		slog.WarnContext(req.Context(), "Rejected non-HTTPS request", "scheme", req.URL.Scheme, "host", req.URL.Hostname())
+		return ErrHTTPSRequired
+	}
+	return nil
+}
+
+// Deny entire special-use ranges, even their globally reachable exceptions.
 var blockedIPPrefixes = [...]netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),       // This network.
 	netip.MustParsePrefix("100.64.0.0/10"),   // Shared address space (CGNAT).
@@ -101,8 +100,7 @@ var blockedIPPrefixes = [...]netip.Prefix{
 
 var publicIPv6Prefix = netip.MustParsePrefix("2000::/3")
 
-// IsAllowedIP reports whether addr is a public, non-special-use destination.
-// Apply to the actual dial destination to prevent DNS rebinding.
+// IsAllowedIP accepts public unicast addresses outside special-use ranges.
 func IsAllowedIP(addr netip.Addr) bool {
 	// Check zones before Unmap discards them.
 	if !addr.IsValid() || addr.Zone() != "" {
