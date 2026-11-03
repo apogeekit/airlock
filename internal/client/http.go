@@ -8,10 +8,15 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
+	"sync"
 	"time"
 )
 
-const defaultTimeout = 10 * time.Second
+const (
+	defaultTimeout   = 10 * time.Second
+	defaultKeepAlive = 30 * time.Second
+)
 
 var (
 	ErrRedirect      = errors.New("HTTP redirects are not allowed")
@@ -26,18 +31,83 @@ type IPResolver interface {
 type Client struct {
 	transport http.RoundTripper
 	resolver  IPResolver
+	once      sync.Once
+	dial      func(context.Context, string, string) (net.Conn, error)
 }
 
-// NewHttpClient requires HTTPS and disables redirects.
-// A nil transport uses http.DefaultTransport.
+// NewHttpClient disables redirects and requires HTTPS when APP_ENV=production.
+// A nil transport uses a clone of http.DefaultTransport with proxies disabled
+// and connections restricted to validated public IPs. A non-nil transport is a
+// trusted override and is responsible for its own destination validation.
+// A Client must not be copied after first use.
 func NewHttpClient(transport http.RoundTripper) *Client {
-	return &Client{transport: transport, resolver: net.DefaultResolver}
+	c := &Client{transport: transport, resolver: net.DefaultResolver}
+	c.initTransport()
+	return c
+}
+
+// Initialize once so the zero value also enforces destination validation and
+// concurrent requests share a connection pool.
+func (c *Client) initTransport() {
+	c.once.Do(func() {
+		if c.transport != nil {
+			return
+		}
+		if c.resolver == nil {
+			c.resolver = net.DefaultResolver
+		}
+		if c.dial == nil {
+			dialer := &net.Dialer{Timeout: defaultTimeout, KeepAlive: defaultKeepAlive}
+			c.dial = dialer.DialContext
+		}
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil // A proxy could resolve the origin independently.
+		transport.DialContext = c.dialContext
+		c.transport = transport
+	})
+}
+
+func (c *Client) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("parse destination %q: %w", address, err)
+	}
+	addrs, err := c.ResolveAllowedIPs(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+
+	var errs []error
+	for _, addr := range addrs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		ip := addr.Unmap()
+		if network == "tcp4" && !ip.Is4() || network == "tcp6" && !ip.Is6() {
+			continue
+		}
+		// Never pass the hostname to the dialer: a second lookup could return
+		// a different, disallowed address (DNS rebinding).
+		conn, err := c.dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		if err == nil {
+			return conn, nil
+		}
+		errs = append(errs, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(errs) == 0 {
+		return nil, fmt.Errorf("no allowed addresses for %q on %s", host, network)
+	}
+	return nil, fmt.Errorf("dial %q: %w", address, errors.Join(errs...))
 }
 
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	if err := requireHTTPS(req); err != nil {
 		return nil, err
 	}
+	c.initTransport()
 	httpClient := http.Client{
 		Transport: c.transport,
 		Timeout:   defaultTimeout,
@@ -74,7 +144,7 @@ func (c *Client) ResolveAllowedIPs(ctx context.Context, hostname string) ([]neti
 }
 
 func requireHTTPS(req *http.Request) error {
-	if req != nil && req.URL != nil && req.URL.Scheme != "https" {
+	if os.Getenv("APP_ENV") == "production" && req != nil && req.URL != nil && req.URL.Scheme != "https" {
 		slog.WarnContext(req.Context(), "Rejected non-HTTPS request", "scheme", req.URL.Scheme, "host", req.URL.Hostname())
 		return ErrHTTPSRequired
 	}

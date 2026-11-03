@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -192,6 +194,7 @@ func TestNewRejectsRedirects(t *testing.T) {
 }
 
 func TestRejectsNonHTTPSRequests(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
 	for _, endpoint := range []string{"http://example.com", "ftp://example.com", "//example.com/path"} {
 		for name, client := range map[string]*Client{
 			"constructor": NewHttpClient(nil),
@@ -211,6 +214,7 @@ func TestRejectsNonHTTPSRequests(t *testing.T) {
 }
 
 func TestRejectsNonHTTPSRedirect(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/target", http.StatusFound)
 	}))
@@ -226,7 +230,60 @@ func TestRejectsNonHTTPSRedirect(t *testing.T) {
 	}
 }
 
+func TestAllowsHTTPOutsideProduction(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	for _, env := range []string{"", "development", "test", "staging"} {
+		t.Run(env, func(t *testing.T) {
+			t.Setenv("APP_ENV", env)
+			for name, client := range map[string]*Client{
+				"constructor": NewHttpClient(server.Client().Transport),
+				"literal":     {transport: server.Client().Transport},
+			} {
+				t.Run(name, func(t *testing.T) {
+					req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					resp, err := client.Do(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						t.Fatalf("got HTTP %d, want 200", resp.StatusCode)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestHTTPRedirectStillRejectedOutsideProduction(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/target" {
+			t.Error("client followed redirect")
+			return
+		}
+		http.Redirect(w, r, "/target", http.StatusFound)
+	}))
+	defer server.Close()
+
+	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHttpClient(server.Client().Transport).Do(req); !errors.Is(err, ErrRedirect) {
+		t.Fatalf("got %v, want ErrRedirect", err)
+	}
+}
+
 func TestNewAllowsSuccess(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -243,5 +300,146 @@ func TestNewAllowsSuccess(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected HTTP 200, got %d", resp.StatusCode)
+	}
+}
+
+func TestDefaultTransportPolicy(t *testing.T) {
+	c := NewHttpClient(nil)
+	transport := c.transport.(*http.Transport)
+	defer transport.CloseIdleConnections()
+	if transport == http.DefaultTransport || transport.Proxy != nil || transport.DialContext == nil {
+		t.Fatal("default transport must be cloned, disable proxies, and install a dial hook")
+	}
+}
+
+func TestRequestsRejectDisallowedDestinations(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	for _, zeroValue := range []bool{false, true} {
+		for _, addresses := range [][]netip.Addr{
+			{netip.MustParseAddr("127.0.0.1")},
+			{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("10.0.0.1")},
+		} {
+			c := NewHttpClient(nil)
+			if zeroValue {
+				c = &Client{}
+			}
+			c.resolver = ipResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+				return addresses, nil
+			})
+			c.dial = func(context.Context, string, string) (net.Conn, error) {
+				t.Error("dialed before rejecting unsafe destination")
+				return nil, errors.New("unexpected dial")
+			}
+			req, err := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Do(req); err == nil || !strings.Contains(err.Error(), "disallowed IP address") {
+				t.Fatalf("expected IP rejection, got %v", err)
+			}
+		}
+	}
+}
+
+func TestRequestDialsValidatedIPAndPreservesHost(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	// Even an environment proxy must not intercept resolution or dialing.
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" {
+			t.Errorf("Host = %q, want example.com", r.Host)
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	defer server.Close()
+
+	c := NewHttpClient(nil)
+	defer c.transport.(*http.Transport).CloseIdleConnections()
+	lookups := 0
+	c.resolver = ipResolverFunc(func(_ context.Context, network, host string) ([]netip.Addr, error) {
+		lookups++
+		if network != "ip" || host != "example.com" {
+			t.Errorf("unexpected lookup: %s %s", network, host)
+		}
+		if lookups > 1 {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	})
+	c.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" || address != "8.8.8.8:80" {
+			t.Errorf("dial = %s %s, want tcp 8.8.8.8:80", network, address)
+		}
+		// Only the test dialer redirects the validated connection to loopback.
+		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || string(body) != "ok" || lookups != 1 {
+		t.Fatalf("body = %q, error = %v, lookups = %d", body, err, lookups)
+	}
+}
+
+func TestDialContextFallbackAndFamilies(t *testing.T) {
+	v4 := netip.MustParseAddr("8.8.8.8")
+	v6 := netip.MustParseAddr("2606:4700:4700::1111")
+	for _, tt := range []struct {
+		network string
+		want    []string
+	}{
+		{"tcp", []string{"8.8.8.8:443", "[2606:4700:4700::1111]:443"}},
+		{"tcp4", []string{"8.8.8.8:443"}},
+		{"tcp6", []string{"[2606:4700:4700::1111]:443"}},
+	} {
+		t.Run(tt.network, func(t *testing.T) {
+			c := NewHttpClient(nil)
+			c.resolver = ipResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+				return []netip.Addr{v4, v6}, nil
+			})
+			dialErr := errors.New("connection failed")
+			var got []string
+			c.dial = func(_ context.Context, network, address string) (net.Conn, error) {
+				if network != tt.network {
+					t.Errorf("network = %q", network)
+				}
+				got = append(got, address)
+				return nil, dialErr
+			}
+			if _, err := c.dialContext(context.Background(), tt.network, "example.com:443"); !errors.Is(err, dialErr) {
+				t.Fatalf("dial error not preserved: %v", err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("dialed %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDialContextCancellationStopsFallback(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := NewHttpClient(nil)
+	c.resolver = ipResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
+	})
+	calls := 0
+	c.dial = func(gotCtx context.Context, _, _ string) (net.Conn, error) {
+		calls++
+		if gotCtx != ctx {
+			t.Error("dial context not propagated")
+		}
+		cancel()
+		return nil, context.Canceled
+	}
+	if _, err := c.dialContext(ctx, "tcp", "example.com:443"); !errors.Is(err, context.Canceled) || calls != 1 {
+		t.Fatalf("error = %v, dial calls = %d", err, calls)
 	}
 }
