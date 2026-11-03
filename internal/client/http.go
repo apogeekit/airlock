@@ -1,7 +1,9 @@
 package client
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/netip"
@@ -14,6 +16,34 @@ var (
 	ErrRedirect      = errors.New("HTTP redirects are not allowed")
 	ErrHTTPSRequired = errors.New("HTTP requests must use HTTPS")
 )
+
+// IPResolver resolves hostnames to IP addresses.
+// It is implemented by *net.Resolver.
+type IPResolver interface {
+	LookupNetIP(ctx context.Context, network string, host string) ([]netip.Addr, error)
+}
+
+// ResolveAllowedIPs resolves hostname and rejects the entire result if any
+// address is not a public, non-special-use destination. Callers must dial the
+// returned addresses directly rather than resolve hostname again.
+func ResolveAllowedIPs(ctx context.Context, resolver IPResolver, hostname string) ([]netip.Addr, error) {
+	if resolver == nil {
+		return nil, errors.New("IP resolver is required")
+	}
+	addrs, err := resolver.LookupNetIP(ctx, "ip", hostname)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %q: %w", hostname, err)
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("resolve %q: no IP addresses found", hostname)
+	}
+	for _, addr := range addrs {
+		if !IsAllowedIP(addr) {
+			return nil, fmt.Errorf("resolve %q: disallowed IP address %s", hostname, addr)
+		}
+	}
+	return addrs, nil
+}
 
 type Client struct {
 	transport http.RoundTripper
