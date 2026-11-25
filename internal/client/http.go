@@ -68,6 +68,12 @@ func (c *Client) initTransport() {
 }
 
 func (c *Client) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	switch network {
+	case "tcp", "tcp4", "tcp6":
+	default:
+		return nil, net.UnknownNetworkError(network)
+	}
+
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, fmt.Errorf("parse destination %q: %w", address, err)
@@ -86,9 +92,9 @@ func (c *Client) dialContext(ctx context.Context, network, address string) (net.
 		if network == "tcp4" && !ip.Is4() || network == "tcp6" && !ip.Is6() {
 			continue
 		}
-		// Never pass the hostname to the dialer: a second lookup could return
-		// a different, disallowed address (DNS rebinding).
-		conn, err := c.dial(ctx, network, net.JoinHostPort(ip.String(), port))
+		// Dial the validated IP directly to avoid a second DNS lookup.
+		destination := net.JoinHostPort(ip.String(), port)
+		conn, err := c.dial(ctx, network, destination)
 		if err == nil {
 			return conn, nil
 		}

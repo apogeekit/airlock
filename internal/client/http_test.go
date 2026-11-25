@@ -388,6 +388,18 @@ func TestRequestDialsValidatedIPAndPreservesHost(t *testing.T) {
 	}
 }
 
+func TestDialContextRejectsNonTCP(t *testing.T) {
+	c := &Client{
+		resolver: ipResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+			t.Fatal("unexpected DNS lookup for non-TCP network")
+			return nil, nil
+		}),
+	}
+	if _, err := c.dialContext(context.Background(), "udp", "example.com:443"); !errors.Is(err, net.UnknownNetworkError("udp")) {
+		t.Fatalf("error = %v, want unknown network udp", err)
+	}
+}
+
 func TestDialContextFallbackAndFamilies(t *testing.T) {
 	v4 := netip.MustParseAddr("8.8.8.8")
 	v6 := netip.MustParseAddr("2606:4700:4700::1111")
