@@ -208,12 +208,12 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 		size          int
 		contentLength int64
 	}{
-		{"below limit", maxProtectedResourceMetadataSize - 1, -1},
-		{"exactly at limit", maxProtectedResourceMetadataSize, -1},
-		{"one byte over limit", maxProtectedResourceMetadataSize + 1, -1},
-		{"oversized unknown length", maxProtectedResourceMetadataSize * 2, -1},
-		{"oversized declared length", maxProtectedResourceMetadataSize * 2, maxProtectedResourceMetadataSize * 2},
-		{"oversized misleading length", maxProtectedResourceMetadataSize * 2, int64(len(document))},
+		{"below limit", maxMetadataSize - 1, -1},
+		{"exactly at limit", maxMetadataSize, -1},
+		{"one byte over limit", maxMetadataSize + 1, -1},
+		{"oversized unknown length", maxMetadataSize * 2, -1},
+		{"oversized declared length", maxMetadataSize * 2, maxMetadataSize * 2},
+		{"oversized misleading length", maxMetadataSize * 2, int64(len(document))},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			// Padding keeps the JSON valid so rejection must be due to size.
@@ -230,14 +230,14 @@ func TestFetchProtectedResourceMetadataSizeLimit(t *testing.T) {
 				}, nil
 			}))}
 			metadata, err := client.FetchProtectedResourceMetadata(context.Background(), "https://pds.example")
-			if tt.size <= maxProtectedResourceMetadataSize {
+			if tt.size <= maxMetadataSize {
 				if err != nil || metadata == nil {
 					t.Fatalf("got (%+v, %v), want valid metadata", metadata, err)
 				}
 			} else if err == nil || metadata != nil || !strings.Contains(err.Error(), "response body exceeds") {
 				t.Fatalf("got (%+v, %v), want response size error", metadata, err)
 			}
-			if body.bytesRead > maxProtectedResourceMetadataSize+1 {
+			if body.bytesRead > maxMetadataSize+1 {
 				t.Errorf("read %d bytes, exceeding bounded read", body.bytesRead)
 			}
 			if !body.closed {

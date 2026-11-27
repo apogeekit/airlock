@@ -106,18 +106,8 @@ func ParseProtectedResourceMetadata(
 	if len(metadata.AuthorizationServers) != 1 {
 		return nil, fmt.Errorf("protected resource metadata: expected exactly one authorization server, got %d", len(metadata.AuthorizationServers))
 	}
-	serverURL, err := url.Parse(metadata.AuthorizationServers[0])
-	if err != nil {
+	if err := ValidateAuthorizationServerOrigin(metadata.AuthorizationServers[0]); err != nil {
 		return nil, fmt.Errorf("protected resource metadata: invalid authorization server URL: %w", err)
-	}
-	if serverURL.Scheme != "https" || serverURL.Hostname() == "" {
-		return nil, fmt.Errorf("protected resource metadata: authorization server must be an HTTPS URL with a hostname")
-	}
-	if serverURL.User != nil || serverURL.Path != "" || serverURL.RawQuery != "" || serverURL.Fragment != "" || serverURL.ForceQuery {
-		return nil, fmt.Errorf("protected resource metadata: authorization server URL must not contain user information, a path, a query, or a fragment")
-	}
-	if serverURL.Port() == "443" {
-		return nil, fmt.Errorf("protected resource metadata: authorization server URL must not explicitly specify port 443")
 	}
 	return &metadata, nil
 }

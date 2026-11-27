@@ -3,19 +3,12 @@ package client
 import (
 	"context"
 	"fmt"
-	"io"
-	"mime"
-	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
 	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
-
-// Protected resource metadata is a small JSON document. Bound reads even when
-// the upstream omits Content-Length or streams a decompressed response.
-const maxProtectedResourceMetadataSize = 1 << 20 // 1 MiB
 
 type PDSClient struct {
 	client *httpclient.Client
@@ -33,38 +26,9 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 	endpoint := *origin
 	endpoint.Path = "/.well-known/oauth-protected-resource"
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
-	if err != nil {
-		return nil, fmt.Errorf("fetch protected resource metadata: create request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	httpClient := p.client
-	if httpClient == nil {
-		httpClient = httpclient.NewHttpClient(nil)
-	}
-	resp, err := httpClient.Do(req)
+	data, err := fetchOAuthMetadata(ctx, p.client, endpoint.String())
 	if err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch protected resource metadata: unexpected HTTP status %s", resp.Status)
-	}
-
-	contentType := resp.Header.Get("Content-Type")
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType != "application/json" {
-		return nil, fmt.Errorf("fetch protected resource metadata: expected Content-Type application/json, got %q", contentType)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxProtectedResourceMetadataSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("fetch protected resource metadata: read response: %w", err)
-	}
-	if len(data) > maxProtectedResourceMetadataSize {
-		return nil, fmt.Errorf("fetch protected resource metadata: response body exceeds %d bytes", maxProtectedResourceMetadataSize)
 	}
 	metadata, err := model.ParseProtectedResourceMetadata(data)
 	if err != nil {
