@@ -35,7 +35,8 @@ type Client struct {
 	dial      func(context.Context, string, string) (net.Conn, error)
 }
 
-// NewHttpClient disables redirects and requires HTTPS when APP_ENV=production.
+// NewHttpClient disables redirects and requires HTTPS by default.
+// APP_ENV=development and APP_ENV=test allow HTTP.
 // A nil transport uses a clone of http.DefaultTransport with proxies disabled
 // and connections restricted to validated public IPs. A non-nil transport is a
 // trusted override and is responsible for its own destination validation.
@@ -150,7 +151,11 @@ func (c *Client) ResolveAllowedIPs(ctx context.Context, hostname string) ([]neti
 }
 
 func requireHTTPS(req *http.Request) error {
-	if os.Getenv("APP_ENV") == "production" && req != nil && req.URL != nil && req.URL.Scheme != "https" {
+	switch os.Getenv("APP_ENV") {
+	case "development", "test":
+		return nil
+	}
+	if req != nil && req.URL != nil && req.URL.Scheme != "https" {
 		slog.WarnContext(req.Context(), "Rejected non-HTTPS request", "scheme", req.URL.Scheme, "host", req.URL.Hostname())
 		return ErrHTTPSRequired
 	}

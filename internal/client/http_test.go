@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -194,27 +195,32 @@ func TestNewRejectsRedirects(t *testing.T) {
 }
 
 func TestRejectsNonHTTPSRequests(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
-	for _, endpoint := range []string{"http://example.com", "ftp://example.com", "//example.com/path"} {
-		for name, client := range map[string]*Client{
-			"constructor": NewHttpClient(nil),
-			"zero value":  {},
-		} {
-			t.Run(name+"/"+endpoint, func(t *testing.T) {
+	for _, env := range []string{"", "production", "staging", "unknown"} {
+		t.Run(fmt.Sprintf("APP_ENV=%q", env), func(t *testing.T) {
+			t.Setenv("APP_ENV", env)
+			for _, endpoint := range []string{"http://127.0.0.1", "ftp://example.com", "//example.com/path"} {
 				req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := client.Do(req); !errors.Is(err, ErrHTTPSRequired) {
-					t.Fatalf("got %v, want ErrHTTPSRequired", err)
+				for name, client := range map[string]*Client{
+					"constructor": NewHttpClient(nil),
+					"zero value":  {},
+				} {
+					if _, err := client.Do(req); !errors.Is(err, ErrHTTPSRequired) {
+						t.Errorf("%s for %s: got %v, want ErrHTTPSRequired", name, endpoint, err)
+					}
 				}
-			})
-		}
+			}
+		})
 	}
 }
 
 func TestRejectsNonHTTPSRedirect(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
+	t.Setenv("APP_ENV", "")
+	if err := os.Unsetenv("APP_ENV"); err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/target", http.StatusFound)
 	}))
@@ -230,13 +236,13 @@ func TestRejectsNonHTTPSRedirect(t *testing.T) {
 	}
 }
 
-func TestAllowsHTTPOutsideProduction(t *testing.T) {
+func TestAllowsHTTPInDevelopmentAndTest(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
-	for _, env := range []string{"", "development", "test", "staging"} {
+	for _, env := range []string{"development", "test"} {
 		t.Run(env, func(t *testing.T) {
 			t.Setenv("APP_ENV", env)
 			for name, client := range map[string]*Client{
@@ -262,7 +268,7 @@ func TestAllowsHTTPOutsideProduction(t *testing.T) {
 	}
 }
 
-func TestHTTPRedirectStillRejectedOutsideProduction(t *testing.T) {
+func TestHTTPRedirectRejectedInDevelopment(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/target" {
