@@ -18,7 +18,8 @@ func ResolveHandleDNS(
 	resolver TXTResolver,
 	handle string,
 ) (string, error) {
-	records, err := resolver.LookupTXT(ctx, "_atproto."+handle)
+	// Use an absolute name to skip the resolver's DNS search suffixes.
+	records, err := resolver.LookupTXT(ctx, "_atproto."+handle+".")
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q via DNS: look up TXT records: %w", handle, err)
 	}
