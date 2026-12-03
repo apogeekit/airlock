@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -12,6 +13,14 @@ import (
 
 type PDSClient struct {
 	client *httpclient.Client
+}
+
+// NewPDSClient uses the supplied HTTP client to fetch PDS metadata.
+func NewPDSClient(client *httpclient.Client) (*PDSClient, error) {
+	if client == nil {
+		return nil, errors.New("PDS client requires an HTTP client")
+	}
+	return &PDSClient{client: client}, nil
 }
 
 func (p *PDSClient) FetchProtectedResourceMetadata(

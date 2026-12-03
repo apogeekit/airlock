@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -15,6 +16,14 @@ import (
 // AuthorizationClient fetches AT Protocol OAuth authorization server metadata.
 type AuthorizationClient struct {
 	client *httpclient.Client
+}
+
+// NewAuthorizationClient uses the supplied HTTP client to fetch authorization server metadata.
+func NewAuthorizationClient(client *httpclient.Client) (*AuthorizationClient, error) {
+	if client == nil {
+		return nil, errors.New("authorization client requires an HTTP client")
+	}
+	return &AuthorizationClient{client: client}, nil
 }
 
 // FetchAuthorizationServerMetadata accepts an issuer origin with an optional
