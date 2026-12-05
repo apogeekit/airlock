@@ -323,8 +323,11 @@ func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
 		if did, err := identity.ResolveHandle(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandle(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
-		if did, err := ResolveHandleDNS(t.Context(), resolver, handle); did != "" || err == nil {
+		if did, err := identity.ResolveHandleDNS(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandleDNS(%q) = (%q, %v), want a handle validation error", handle, did, err)
+		}
+		if did, err := identity.ResolveHandleHTTPS(t.Context(), handle); did != "" || err == nil {
+			t.Errorf("ResolveHandleHTTPS(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
 	}
 }
@@ -337,8 +340,22 @@ func TestResolveHandleDNSNormalizesHandle(t *testing.T) {
 		}
 		return []string{"did=" + want}, nil
 	})
-	if did, err := ResolveHandleDNS(t.Context(), resolver, "Alice.Example.COM"); did != want || err != nil {
+	identity := &IdentityClient{resolver: resolver}
+	if did, err := identity.ResolveHandleDNS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
 		t.Errorf("ResolveHandleDNS = (%q, %v), want %q", did, err, want)
+	}
+}
+
+func TestResolveHandleHTTPSNormalizesHandle(t *testing.T) {
+	const want = "did:web:alice.example.com"
+	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.String() != "https://alice.example.com/.well-known/atproto-did" {
+			t.Errorf("unexpected HTTPS request: %s %s", req.Method, req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(want))}, nil
+	}))}
+	if did, err := identity.ResolveHandleHTTPS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
+		t.Errorf("ResolveHandleHTTPS = (%q, %v), want %q", did, err, want)
 	}
 }
 
