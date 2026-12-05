@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
 const maxDIDDocumentSize = 1 << 20 // 1 MiB
@@ -24,28 +23,12 @@ var (
 	errHTTPSTransport = errors.New("HTTPS transport failed")
 )
 
-// IdentityClient resolves AT Protocol handles and DID documents.
-type IdentityClient struct {
-	client   *httpclient.Client
-	resolver TXTResolver
-}
-
-func NewIdentityClient(client *httpclient.Client, resolver TXTResolver) (*IdentityClient, error) {
-	if client == nil {
-		return nil, errors.New("identity client requires an HTTP client")
-	}
-	if resolver == nil {
-		return nil, errors.New("identity client requires a TXT resolver")
-	}
-	return &IdentityClient{client: client, resolver: resolver}, nil
-}
-
+// TXTResolver looks up DNS TXT records.
 type TXTResolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
 }
 
-// ResolveDID fetches a DID document over HTTPS and requires its ID to match did exactly.
-func (c *IdentityClient) ResolveDID(ctx context.Context, did string) (*model.DIDDocument, error) {
+func (c *atProtoOAuthClient) ResolveDID(ctx context.Context, did string) (*model.DIDDocument, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -53,16 +36,13 @@ func (c *IdentityClient) ResolveDID(ctx context.Context, did string) (*model.DID
 	if err != nil {
 		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
 	}
-	if c.client == nil {
-		return nil, fmt.Errorf("resolve DID %q: HTTP client is required", did)
-	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("resolve DID %q: create request: %w", did, err)
 	}
 	req.Header.Set("Accept", "application/did+ld+json, application/did+json, application/ld+json, application/json")
 
-	resp, err := c.client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
 	}
@@ -93,9 +73,7 @@ func (c *IdentityClient) ResolveDID(ctx context.Context, did string) (*model.DID
 	return doc, nil
 }
 
-// ResolveHandle queries DNS first, then checks the handle's HTTPS endpoint.
-// A valid DNS DID is sufficient if the HTTPS transport fails.
-func (c *IdentityClient) ResolveHandle(ctx context.Context, handle string) (string, error) {
+func (c *atProtoOAuthClient) ResolveHandle(ctx context.Context, handle string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -135,8 +113,7 @@ func (c *IdentityClient) ResolveHandle(ctx context.Context, handle string) (stri
 	}
 }
 
-// ResolveHandleDNS returns the unique valid DID from the handle's _atproto TXT records.
-func (c *IdentityClient) ResolveHandleDNS(ctx context.Context, handle string) (string, error) {
+func (c *atProtoOAuthClient) ResolveHandleDNS(ctx context.Context, handle string) (string, error) {
 	normalized, err := parseHandleForResolution(handle)
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q via DNS: %w", handle, err)
@@ -144,10 +121,7 @@ func (c *IdentityClient) ResolveHandleDNS(ctx context.Context, handle string) (s
 	return c.lookupHandleDNS(ctx, normalized)
 }
 
-func (c *IdentityClient) lookupHandleDNS(ctx context.Context, handle model.Handle) (string, error) {
-	if c.resolver == nil {
-		return "", fmt.Errorf("resolve handle %q via DNS: TXT resolver is required", handle)
-	}
+func (c *atProtoOAuthClient) lookupHandleDNS(ctx context.Context, handle model.Handle) (string, error) {
 	name, ok := model.BuildHandleTXTName(handle.String())
 	if !ok {
 		return "", fmt.Errorf("resolve handle %q via DNS: TXT name exceeds DNS length limit: %w", handle, ErrHandleNotFound)
@@ -185,9 +159,7 @@ func (c *IdentityClient) lookupHandleDNS(ctx context.Context, handle model.Handl
 	return "", fmt.Errorf("resolve handle %q via DNS: %w", handle, ErrHandleNotFound)
 }
 
-// ResolveHandleHTTPS fetches and validates the DID published at the handle's
-// well-known HTTPS endpoint.
-func (c *IdentityClient) ResolveHandleHTTPS(ctx context.Context, handle string) (string, error) {
+func (c *atProtoOAuthClient) ResolveHandleHTTPS(ctx context.Context, handle string) (string, error) {
 	normalized, err := parseHandleForResolution(handle)
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q via HTTPS: %w", handle, err)
@@ -195,11 +167,7 @@ func (c *IdentityClient) ResolveHandleHTTPS(ctx context.Context, handle string) 
 	return c.lookupHandleHTTPS(ctx, normalized)
 }
 
-func (c *IdentityClient) lookupHandleHTTPS(ctx context.Context, handle model.Handle) (string, error) {
-	if c.client == nil {
-		return "", fmt.Errorf("resolve handle %q via HTTPS: HTTP client is required", handle)
-	}
-
+func (c *atProtoOAuthClient) lookupHandleHTTPS(ctx context.Context, handle model.Handle) (string, error) {
 	endpoint := model.BuildEndpointURL("https://"+handle.String(), model.HandleDIDPath)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -207,7 +175,7 @@ func (c *IdentityClient) lookupHandleHTTPS(ctx context.Context, handle model.Han
 	}
 	req.Header.Set("Accept", "text/plain")
 
-	resp, err := c.client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if isDNSNotFound(err) {
 			return "", fmt.Errorf("resolve handle %q via HTTPS: %w: %w", handle, ErrHandleNotFound, err)

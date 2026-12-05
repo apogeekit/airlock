@@ -6,23 +6,18 @@ import (
 	"io"
 	"mime"
 	"net/http"
-
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
 const maxMetadataSize = 1 << 20 // 1 MiB
 
-func fetchOAuthMetadata(ctx context.Context, client *httpclient.Client, endpoint string) ([]byte, error) {
+func (c *atProtoOAuthClient) fetchOAuthMetadata(ctx context.Context, endpoint string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Accept", "application/json")
 
-	if client == nil {
-		client = httpclient.NewHttpClient(nil)
-	}
-	resp, err := client.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

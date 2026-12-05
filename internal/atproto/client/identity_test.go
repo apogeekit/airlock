@@ -35,7 +35,7 @@ func TestResolveDIDFetchesDocuments(t *testing.T) {
 		{webDID, webURL, "application/ld+json"},
 	} {
 		t.Run(tt.contentType, func(t *testing.T) {
-			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.String() != tt.endpoint {
 					t.Errorf("got %s %s, want GET %s", req.Method, req.URL, tt.endpoint)
 				}
@@ -50,8 +50,8 @@ func TestResolveDIDFetchesDocuments(t *testing.T) {
 					Header:     http.Header{"Content-Type": {tt.contentType}},
 					Body:       io.NopCloser(strings.NewReader(`{"id":"` + tt.did + `"}`)),
 				}, nil
-			}))}
-			doc, err := identity.ResolveDID(t.Context(), tt.did)
+			}))
+			doc, err := client.ResolveDID(t.Context(), tt.did)
 			if err != nil || doc == nil || doc.ID != tt.did {
 				t.Fatalf("ResolveDID(%q) = (%+v, %v), want matching document", tt.did, doc, err)
 			}
@@ -78,14 +78,14 @@ func TestResolveDIDRejectsInvalidResponses(t *testing.T) {
 		{"DID case mismatch", http.StatusOK, "application/json", `{"id":"did:web:Alice.example.com"}`, "does not match"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newHTTPOnlyTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: tt.status,
 					Header:     http.Header{"Content-Type": {tt.contentType}},
 					Body:       io.NopCloser(strings.NewReader(tt.body)),
 				}, nil
-			}))}
-			doc, err := identity.ResolveDID(t.Context(), did)
+			}))
+			doc, err := client.ResolveDID(t.Context(), did)
 			if doc != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("ResolveDID = (%+v, %v), want nil document and %q error", doc, err, tt.wantErr)
 			}
@@ -106,15 +106,15 @@ func TestResolveDIDLimitsResponseBody(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			// Keep the body valid JSON so only the size limit can reject it.
 			body := &trackedMetadataBody{Reader: strings.NewReader(document + strings.Repeat(" ", tt.size-len(document)))}
-			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+			client := newHTTPOnlyTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode:    http.StatusOK,
 					Header:        http.Header{"Content-Type": {"application/json"}},
 					ContentLength: -1,
 					Body:          body,
 				}, nil
-			}))}
-			doc, err := identity.ResolveDID(t.Context(), did)
+			}))
+			doc, err := client.ResolveDID(t.Context(), did)
 			if tt.size <= maxDIDDocumentSize {
 				if err != nil || doc == nil {
 					t.Fatalf("ResolveDID = (%+v, %v), want valid document", doc, err)
@@ -131,24 +131,24 @@ func TestResolveDIDLimitsResponseBody(t *testing.T) {
 }
 
 func TestResolveDIDSkipsRequestsOnPreflightErrors(t *testing.T) {
-	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newHTTPOnlyTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("invalid DID or canceled context reached HTTPS")
 		return nil, nil
-	}))}
+	}))
 	for _, did := range []string{"not-a-did", "did:key:zExampleKey", "did:plc:alice"} {
-		if doc, err := identity.ResolveDID(t.Context(), did); doc != nil || err == nil {
+		if doc, err := client.ResolveDID(t.Context(), did); doc != nil || err == nil {
 			t.Errorf("ResolveDID(%q) = (%+v, %v), want DID validation error", did, doc, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if doc, err := identity.ResolveDID(ctx, "did:web:alice.example.com"); doc != nil || !errors.Is(err, context.Canceled) {
+	if doc, err := client.ResolveDID(ctx, "did:web:alice.example.com"); doc != nil || !errors.Is(err, context.Canceled) {
 		t.Errorf("ResolveDID = (%+v, %v), want cancellation error", doc, err)
 	}
 }
 
 func TestResolveDIDDoesNotFollowRedirects(t *testing.T) {
-	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "alice.example.com" {
 			t.Fatal("followed redirect to", req.URL)
 		}
@@ -156,8 +156,8 @@ func TestResolveDIDDoesNotFollowRedirects(t *testing.T) {
 			StatusCode: http.StatusFound,
 			Header:     http.Header{"Location": {"https://other.example.com/did.json"}},
 		}, nil
-	}))}
-	if doc, err := identity.ResolveDID(t.Context(), "did:web:alice.example.com"); doc != nil || !errors.Is(err, httpclient.ErrRedirect) {
+	}))
+	if doc, err := client.ResolveDID(t.Context(), "did:web:alice.example.com"); doc != nil || !errors.Is(err, httpclient.ErrRedirect) {
 		t.Fatalf("ResolveDID = (%+v, %v), want redirect error", doc, err)
 	}
 }
@@ -232,11 +232,11 @@ func TestResolveHandle(t *testing.T) {
 				}
 				return &http.Response{StatusCode: test.status, Header: test.headers, Body: io.NopCloser(strings.NewReader(test.body))}, nil
 			}))
-			identity, err := NewIdentityClient(client, resolver)
+			oauthClient, err := NewATProtoOAuthClient(client, resolver)
 			if err != nil {
 				t.Fatal(err)
 			}
-			did, err := identity.ResolveHandle(t.Context(), "Alice.Example.COM")
+			did, err := oauthClient.ResolveHandle(t.Context(), "Alice.Example.COM")
 			if did != test.wantDID {
 				t.Errorf("ResolveHandle DID = %q, want %q", did, test.wantDID)
 			}
@@ -272,12 +272,12 @@ func TestResolveHandleCancellationStopsHTTPS(t *testing.T) {
 		t.Fatal("HTTPS request started after cancellation")
 		return nil, nil
 	}))
-	identity, err := NewIdentityClient(client, resolver)
+	oauthClient, err := NewATProtoOAuthClient(client, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if did, err := identity.ResolveHandle(ctx, "alice.example.com"); did != "" || !errors.Is(err, context.Canceled) {
+		if did, err := oauthClient.ResolveHandle(ctx, "alice.example.com"); did != "" || !errors.Is(err, context.Canceled) {
 			t.Errorf("ResolveHandle = (%q, %v), want a cancellation error", did, err)
 		}
 	}
@@ -296,11 +296,11 @@ func TestResolveHandleCancellationDuringHTTPS(t *testing.T) {
 		cancel()
 		return nil, errors.New("HTTPS transport interrupted")
 	}))
-	identity, err := NewIdentityClient(client, resolver)
+	oauthClient, err := NewATProtoOAuthClient(client, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if did, err := identity.ResolveHandle(ctx, "alice.example.com"); did != "" || !errors.Is(err, context.Canceled) {
+	if did, err := oauthClient.ResolveHandle(ctx, "alice.example.com"); did != "" || !errors.Is(err, context.Canceled) {
 		t.Errorf("ResolveHandle = (%q, %v), want a cancellation error", did, err)
 	}
 }
@@ -315,18 +315,18 @@ func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
 		t.Fatal("invalid or reserved handle reached HTTPS")
 		return nil, nil
 	}))
-	identity, err := NewIdentityClient(client, resolver)
+	oauthClient, err := NewATProtoOAuthClient(client, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, handle := range []string{"alice", "alice.example.com.", "\u212A.com", "Alice.LOCAL", "handle.invalid", "Alice.TEST"} {
-		if did, err := identity.ResolveHandle(t.Context(), handle); did != "" || err == nil {
+		if did, err := oauthClient.ResolveHandle(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandle(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
-		if did, err := identity.ResolveHandleDNS(t.Context(), handle); did != "" || err == nil {
+		if did, err := oauthClient.ResolveHandleDNS(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandleDNS(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
-		if did, err := identity.ResolveHandleHTTPS(t.Context(), handle); did != "" || err == nil {
+		if did, err := oauthClient.ResolveHandleHTTPS(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandleHTTPS(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
 	}
@@ -340,21 +340,28 @@ func TestResolveHandleDNSNormalizesHandle(t *testing.T) {
 		}
 		return []string{"did=" + want}, nil
 	})
-	identity := &IdentityClient{resolver: resolver}
-	if did, err := identity.ResolveHandleDNS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
+	httpClient := httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("unexpected HTTPS request")
+		return nil, nil
+	}))
+	client, err := NewATProtoOAuthClient(httpClient, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if did, err := client.ResolveHandleDNS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
 		t.Errorf("ResolveHandleDNS = (%q, %v), want %q", did, err, want)
 	}
 }
 
 func TestResolveHandleHTTPSNormalizesHandle(t *testing.T) {
 	const want = "did:web:alice.example.com"
-	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet || req.URL.String() != "https://alice.example.com/.well-known/atproto-did" {
 			t.Errorf("unexpected HTTPS request: %s %s", req.Method, req.URL)
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(want))}, nil
-	}))}
-	if did, err := identity.ResolveHandleHTTPS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
+	}))
+	if did, err := client.ResolveHandleHTTPS(t.Context(), "Alice.Example.COM"); did != want || err != nil {
 		t.Errorf("ResolveHandleHTTPS = (%q, %v), want %q", did, err, want)
 	}
 }
@@ -373,11 +380,11 @@ func TestResolveHandleUsesHTTPSForLongHandle(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(want))}, nil
 	}))
-	identity, err := NewIdentityClient(client, resolver)
+	oauthClient, err := NewATProtoOAuthClient(client, resolver)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if did, err := identity.ResolveHandle(t.Context(), handle); did != want || err != nil {
+	if did, err := oauthClient.ResolveHandle(t.Context(), handle); did != want || err != nil {
 		t.Errorf("ResolveHandle = (%q, %v), want %q", did, err, want)
 	}
 }

@@ -2,28 +2,14 @@ package client
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/url"
 	"strings"
 
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
-type PDSClient struct {
-	client *httpclient.Client
-}
-
-// NewPDSClient uses the supplied HTTP client to fetch PDS metadata.
-func NewPDSClient(client *httpclient.Client) (*PDSClient, error) {
-	if client == nil {
-		return nil, errors.New("PDS client requires an HTTP client")
-	}
-	return &PDSClient{client: client}, nil
-}
-
-func (p *PDSClient) FetchProtectedResourceMetadata(
+func (c *atProtoOAuthClient) FetchProtectedResourceMetadata(
 	ctx context.Context,
 	pdsURL string,
 ) (*model.ProtectedResourceMetadata, error) {
@@ -34,7 +20,7 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 	expectedResourceURL := origin.String()
 	endpoint := model.BuildEndpointURL(expectedResourceURL, model.ProtectedResourceMetadataPath)
 
-	data, err := fetchOAuthMetadata(ctx, p.client, endpoint)
+	data, err := c.fetchOAuthMetadata(ctx, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
 	}

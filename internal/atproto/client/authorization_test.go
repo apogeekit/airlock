@@ -55,7 +55,7 @@ func TestFetchAuthorizationServerMetadata(t *testing.T) {
 			}))
 			defer server.Close()
 
-			client := AuthorizationClient{client: httpclient.NewHttpClient(server.Client().Transport)}
+			client := newHTTPOnlyTestClient(t, server.Client().Transport)
 			metadata, err := client.FetchAuthorizationServerMetadata(context.Background(), server.URL+tt.suffix)
 			if tt.responseIssuer != "" {
 				if err == nil || metadata != nil || !strings.Contains(err.Error(), "does not match expected issuer") {
@@ -71,10 +71,10 @@ func TestFetchAuthorizationServerMetadata(t *testing.T) {
 }
 
 func TestFetchAuthorizationServerMetadataRejectsInvalidIssuerBeforeRequest(t *testing.T) {
-	client := AuthorizationClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+	client := newHTTPOnlyTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("unexpected HTTP request")
 		return nil, nil
-	}))}
+	}))
 	for _, issuer := range []string{
 		"http://auth.example",
 		"https://auth.example:443",
@@ -98,7 +98,7 @@ func TestFetchAuthorizationServerMetadataRejectsRedirect(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := AuthorizationClient{client: httpclient.NewHttpClient(server.Client().Transport)}
+	client := newHTTPOnlyTestClient(t, server.Client().Transport)
 	if metadata, err := client.FetchAuthorizationServerMetadata(context.Background(), server.URL); !errors.Is(err, httpclient.ErrRedirect) || metadata != nil {
 		t.Fatalf("got (%+v, %v), want a redirect error", metadata, err)
 	}
