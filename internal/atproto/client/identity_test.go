@@ -31,6 +31,7 @@ func TestResolveHandle(t *testing.T) {
 		records     []string
 		dnsErr      error
 		status      int
+		headers     http.Header
 		body        string
 		httpsErr    error
 		wantDID     string
@@ -55,8 +56,18 @@ func TestResolveHandle(t *testing.T) {
 		{name: "malformed DNS claim", records: []string{"did=did:plc:bad%ZZ"}, wantErrText: "invalid DID record"},
 		{name: "malformed HTTPS claim beside valid DNS", records: recordsA, status: http.StatusOK, body: "did:web:bad%ZZ", wantErrText: "invalid DID"},
 		{name: "DNS timeout", dnsErr: dnsTimeout, wantErr: dnsTimeout},
-		{name: "HTTPS failure beside valid DNS", records: recordsA, httpsErr: httpsFailure, wantErr: httpsFailure},
-		{name: "HTTPS unavailable beside valid DNS", records: recordsA, status: http.StatusServiceUnavailable, wantErrText: "HTTP status 503"},
+		{name: "HTTPS transport failure beside valid DNS", records: recordsA, httpsErr: httpsFailure, wantDID: didA},
+		{name: "HTTPS transport timeout beside valid DNS", records: recordsA, httpsErr: context.DeadlineExceeded, wantDID: didA},
+		{name: "HTTPS transport failure without a DNS DID", httpsErr: httpsFailure, wantErr: httpsFailure},
+		{name: "HTTPS canceled beside valid DNS", records: recordsA, httpsErr: context.Canceled, wantErr: context.Canceled},
+		{name: "HTTPS 503 beside valid DNS", records: recordsA, status: http.StatusServiceUnavailable, wantErrText: "HTTP status 503"},
+		{
+			name:    "HTTPS redirect beside valid DNS",
+			records: recordsA,
+			status:  http.StatusFound,
+			headers: http.Header{"Location": {"https://different.example.com/.well-known/atproto-did"}},
+			wantErr: httpclient.ErrRedirect,
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var dnsCalls, httpsCalls int
@@ -75,7 +86,7 @@ func TestResolveHandle(t *testing.T) {
 				if test.httpsErr != nil {
 					return nil, test.httpsErr
 				}
-				return &http.Response{StatusCode: test.status, Body: io.NopCloser(strings.NewReader(test.body))}, nil
+				return &http.Response{StatusCode: test.status, Header: test.headers, Body: io.NopCloser(strings.NewReader(test.body))}, nil
 			}))
 			identity, err := NewIdentityClient(client, resolver)
 			if err != nil {
@@ -139,7 +150,7 @@ func TestResolveHandleCancellationDuringHTTPS(t *testing.T) {
 	})
 	client := httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
 		cancel()
-		return &http.Response{StatusCode: http.StatusNotFound}, nil
+		return nil, errors.New("HTTPS transport interrupted")
 	}))
 	identity, err := NewIdentityClient(client, resolver)
 	if err != nil {
@@ -151,6 +162,7 @@ func TestResolveHandleCancellationDuringHTTPS(t *testing.T) {
 }
 
 func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
+	t.Setenv("APP_ENV", "production")
 	resolver := txtResolverFunc(func(context.Context, string) ([]string, error) {
 		t.Fatal("invalid or reserved handle reached DNS")
 		return nil, nil
@@ -163,10 +175,26 @@ func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, handle := range []string{"alice", "alice.example.com.", "\u212A.com", "Alice.LOCAL", "handle.invalid"} {
+	for _, handle := range []string{"alice", "alice.example.com.", "\u212A.com", "Alice.LOCAL", "handle.invalid", "Alice.TEST"} {
 		if did, err := identity.ResolveHandle(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandle(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
+		if did, err := ResolveHandleDNS(t.Context(), resolver, handle); did != "" || err == nil {
+			t.Errorf("ResolveHandleDNS(%q) = (%q, %v), want a handle validation error", handle, did, err)
+		}
+	}
+}
+
+func TestResolveHandleDNSNormalizesHandle(t *testing.T) {
+	const want = "did:plc:alice"
+	resolver := txtResolverFunc(func(_ context.Context, name string) ([]string, error) {
+		if name != "_atproto.alice.example.com." {
+			t.Errorf("TXT lookup name = %q", name)
+		}
+		return []string{"did=" + want}, nil
+	})
+	if did, err := ResolveHandleDNS(t.Context(), resolver, "Alice.Example.COM"); did != want || err != nil {
+		t.Errorf("ResolveHandleDNS = (%q, %v), want %q", did, err, want)
 	}
 }
 

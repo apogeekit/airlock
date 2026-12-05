@@ -17,6 +17,8 @@ var (
 	ErrHandleNotFound = errors.New("no DID record found")
 	// ErrHandleConflict indicates that resolution found different valid DIDs.
 	ErrHandleConflict = errors.New("conflicting DID records")
+
+	errHTTPSTransport = errors.New("HTTPS transport failed")
 )
 
 // IdentityClient resolves AT Protocol handles using DNS and HTTPS.
@@ -40,7 +42,7 @@ type TXTResolver interface {
 }
 
 // ResolveHandle queries DNS first, then checks the handle's HTTPS endpoint.
-// A valid result from either source is sufficient when the other has no DID.
+// A valid DNS DID is sufficient if the HTTPS transport fails.
 func (c *IdentityClient) ResolveHandle(ctx context.Context, handle string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -50,7 +52,7 @@ func (c *IdentityClient) ResolveHandle(ctx context.Context, handle string) (stri
 		return "", fmt.Errorf("resolve handle %q: %w", handle, err)
 	}
 
-	dnsDID, dnsErr := ResolveHandleDNS(ctx, c.resolver, normalized.String())
+	dnsDID, dnsErr := resolveHandleDNS(ctx, c.resolver, normalized)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -63,6 +65,9 @@ func (c *IdentityClient) ResolveHandle(ctx context.Context, handle string) (stri
 		return "", err
 	}
 	if httpsErr != nil && !errors.Is(httpsErr, ErrHandleNotFound) {
+		if dnsDID != "" && errors.Is(httpsErr, errHTTPSTransport) {
+			return dnsDID, nil
+		}
 		return "", httpsErr
 	}
 
@@ -84,10 +89,18 @@ func ResolveHandleDNS(
 	resolver TXTResolver,
 	handle string,
 ) (string, error) {
+	normalized, err := parseHandleForResolution(handle)
+	if err != nil {
+		return "", fmt.Errorf("resolve handle %q via DNS: %w", handle, err)
+	}
+	return resolveHandleDNS(ctx, resolver, normalized)
+}
+
+func resolveHandleDNS(ctx context.Context, resolver TXTResolver, handle model.Handle) (string, error) {
 	if resolver == nil {
 		return "", fmt.Errorf("resolve handle %q via DNS: TXT resolver is required", handle)
 	}
-	name, ok := model.BuildHandleTXTName(handle)
+	name, ok := model.BuildHandleTXTName(handle.String())
 	if !ok {
 		return "", fmt.Errorf("resolve handle %q via DNS: TXT name exceeds DNS length limit: %w", handle, ErrHandleNotFound)
 	}
@@ -158,6 +171,9 @@ func resolveHandleHTTPS(ctx context.Context, client *httpclient.Client, handle m
 	if err != nil {
 		if isDNSNotFound(err) {
 			return "", fmt.Errorf("resolve handle %q via HTTPS: %w: %w", handle, ErrHandleNotFound, err)
+		}
+		if resp == nil && !errors.Is(err, context.Canceled) {
+			return "", fmt.Errorf("resolve handle %q via HTTPS: %w: %w", handle, errHTTPSTransport, err)
 		}
 		return "", fmt.Errorf("resolve handle %q via HTTPS: get DID: %w", handle, err)
 	}
