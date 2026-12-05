@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
-	"net/http"
 	"strings"
 
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
@@ -37,7 +34,8 @@ func (a *AuthorizationClient) FetchAuthorizationServerMetadata(
 		return nil, fmt.Errorf("fetch authorization server metadata: invalid issuer: %w", err)
 	}
 
-	data, err := fetchOAuthMetadata(ctx, a.client, issuer+"/.well-known/oauth-authorization-server")
+	endpoint := model.BuildEndpointURL(issuer, model.AuthorizationServerMetadataPath)
+	data, err := fetchOAuthMetadata(ctx, a.client, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("fetch authorization server metadata: %w", err)
 	}
@@ -49,44 +47,4 @@ func (a *AuthorizationClient) FetchAuthorizationServerMetadata(
 		return nil, fmt.Errorf("fetch authorization server metadata: issuer %q does not match expected issuer %q", metadata.Issuer, issuer)
 	}
 	return metadata, nil
-}
-
-// Bound metadata reads even when the upstream omits Content-Length or streams
-// a decompressed response.
-const maxMetadataSize = 1 << 20 // 1 MiB
-
-func fetchOAuthMetadata(ctx context.Context, client *httpclient.Client, endpoint string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Accept", "application/json")
-
-	if client == nil {
-		client = httpclient.NewHttpClient(nil)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected HTTP status %s", resp.Status)
-	}
-
-	contentType := resp.Header.Get("Content-Type")
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil || mediaType != "application/json" {
-		return nil, fmt.Errorf("expected Content-Type application/json, got %q", contentType)
-	}
-
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadataSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("read response: %w", err)
-	}
-	if len(data) > maxMetadataSize {
-		return nil, fmt.Errorf("response body exceeds %d bytes", maxMetadataSize)
-	}
-	return data, nil
 }

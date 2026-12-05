@@ -32,10 +32,9 @@ func (p *PDSClient) FetchProtectedResourceMetadata(
 		return nil, fmt.Errorf("fetch protected resource metadata: invalid PDS origin: %w", err)
 	}
 	expectedResourceURL := origin.String()
-	endpoint := *origin
-	endpoint.Path = "/.well-known/oauth-protected-resource"
+	endpoint := model.BuildEndpointURL(expectedResourceURL, model.ProtectedResourceMetadataPath)
 
-	data, err := fetchOAuthMetadata(ctx, p.client, endpoint.String())
+	data, err := fetchOAuthMetadata(ctx, p.client, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("fetch protected resource metadata: %w", err)
 	}
