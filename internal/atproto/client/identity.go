@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +14,8 @@ import (
 	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
+const maxDIDDocumentSize = 1 << 20 // 1 MiB
+
 var (
 	ErrHandleNotFound = errors.New("no DID record found")
 	// ErrHandleConflict indicates that resolution found different valid DIDs.
@@ -21,7 +24,7 @@ var (
 	errHTTPSTransport = errors.New("HTTPS transport failed")
 )
 
-// IdentityClient resolves AT Protocol handles using DNS and HTTPS.
+// IdentityClient resolves AT Protocol handles and DID documents.
 type IdentityClient struct {
 	client   *httpclient.Client
 	resolver TXTResolver
@@ -39,6 +42,55 @@ func NewIdentityClient(client *httpclient.Client, resolver TXTResolver) (*Identi
 
 type TXTResolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
+}
+
+// ResolveDID fetches a DID document over HTTPS and requires its ID to match did exactly.
+func (c *IdentityClient) ResolveDID(ctx context.Context, did string) (*model.DIDDocument, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	endpoint, err := model.BuildDIDDocumentURL(did)
+	if err != nil {
+		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
+	}
+	if c.client == nil {
+		return nil, fmt.Errorf("resolve DID %q: HTTP client is required", did)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, fmt.Errorf("resolve DID %q: create request: %w", did, err)
+	}
+	req.Header.Set("Accept", "application/did+ld+json, application/did+json, application/ld+json, application/json")
+
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("resolve DID %q: unexpected HTTP status %d", did, resp.StatusCode)
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	mediaType, _, err := mime.ParseMediaType(contentType)
+	isJSON := mediaType == "application/json" ||
+		(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))
+	if err != nil || !isJSON {
+		return nil, fmt.Errorf("resolve DID %q: expected a JSON Content-Type, got %q", did, contentType)
+	}
+
+	data, err := readLimitedResponseBody(resp.Body, maxDIDDocumentSize)
+	if err != nil {
+		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
+	}
+	doc, err := model.ParseDIDDocument(data)
+	if err != nil {
+		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
+	}
+	if err := doc.Validate(did); err != nil {
+		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
+	}
+	return doc, nil
 }
 
 // ResolveHandle queries DNS first, then checks the handle's HTTPS endpoint.

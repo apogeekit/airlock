@@ -18,6 +18,150 @@ func (f txtResolverFunc) LookupTXT(ctx context.Context, name string) ([]string, 
 	return f(ctx, name)
 }
 
+func TestResolveDIDFetchesDocuments(t *testing.T) {
+	const (
+		plcDID = "did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+		webDID = "did:web:Alice.example.com"
+		webURL = "https://Alice.example.com/.well-known/did.json"
+	)
+	for _, tt := range []struct {
+		did         string
+		endpoint    string
+		contentType string
+	}{
+		{plcDID, "https://plc.directory/" + plcDID, "application/json"},
+		{webDID, webURL, "application/did+json"},
+		{webDID, webURL, "Application/DID+LD+JSON; charset=utf-8"},
+		{webDID, webURL, "application/ld+json"},
+	} {
+		t.Run(tt.contentType, func(t *testing.T) {
+			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.String() != tt.endpoint {
+					t.Errorf("got %s %s, want GET %s", req.Method, req.URL, tt.endpoint)
+				}
+				accept := req.Header.Get("Accept")
+				for _, mediaType := range []string{"application/json", "application/did+json", "application/did+ld+json", "application/ld+json"} {
+					if !strings.Contains(accept, mediaType) {
+						t.Errorf("Accept = %q, missing %s", accept, mediaType)
+					}
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {tt.contentType}},
+					Body:       io.NopCloser(strings.NewReader(`{"id":"` + tt.did + `"}`)),
+				}, nil
+			}))}
+			doc, err := identity.ResolveDID(t.Context(), tt.did)
+			if err != nil || doc == nil || doc.ID != tt.did {
+				t.Fatalf("ResolveDID(%q) = (%+v, %v), want matching document", tt.did, doc, err)
+			}
+		})
+	}
+}
+
+func TestResolveDIDRejectsInvalidResponses(t *testing.T) {
+	const did = "did:web:alice.example.com"
+	const document = `{"id":"` + did + `"}`
+	for _, tt := range []struct {
+		name        string
+		status      int
+		contentType string
+		body        string
+		wantErr     string
+	}{
+		{"not found", http.StatusNotFound, "application/json", document, "HTTP status 404"},
+		{"partial content", http.StatusPartialContent, "application/json", document, "HTTP status 206"},
+		{"non-JSON media type", http.StatusOK, "text/plain", document, "Content-Type"},
+		{"malformed media type", http.StatusOK, "application/did+json; charset", document, "Content-Type"},
+		{"malformed JSON", http.StatusOK, "application/did+json", `{"id":`, "parse DID document"},
+		{"missing DID", http.StatusOK, "application/json", `{}`, "invalid DID"},
+		{"DID case mismatch", http.StatusOK, "application/json", `{"id":"did:web:Alice.example.com"}`, "does not match"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode: tt.status,
+					Header:     http.Header{"Content-Type": {tt.contentType}},
+					Body:       io.NopCloser(strings.NewReader(tt.body)),
+				}, nil
+			}))}
+			doc, err := identity.ResolveDID(t.Context(), did)
+			if doc != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("ResolveDID = (%+v, %v), want nil document and %q error", doc, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestResolveDIDLimitsResponseBody(t *testing.T) {
+	const did = "did:web:alice.example.com"
+	const document = `{"id":"` + did + `"}`
+	for _, tt := range []struct {
+		name string
+		size int
+	}{
+		{"at limit", maxDIDDocumentSize},
+		{"oversized", 2 * maxDIDDocumentSize},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			// Keep the body valid JSON so only the size limit can reject it.
+			body := &trackedMetadataBody{Reader: strings.NewReader(document + strings.Repeat(" ", tt.size-len(document)))}
+			identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return &http.Response{
+					StatusCode:    http.StatusOK,
+					Header:        http.Header{"Content-Type": {"application/json"}},
+					ContentLength: -1,
+					Body:          body,
+				}, nil
+			}))}
+			doc, err := identity.ResolveDID(t.Context(), did)
+			if tt.size <= maxDIDDocumentSize {
+				if err != nil || doc == nil {
+					t.Fatalf("ResolveDID = (%+v, %v), want valid document", doc, err)
+				}
+			} else if doc != nil || err == nil || !strings.Contains(err.Error(), "response body exceeds") {
+				t.Fatalf("ResolveDID = (%+v, %v), want nil document and size error", doc, err)
+			}
+			if body.bytesRead > maxDIDDocumentSize+1 || !body.closed {
+				t.Errorf("read %d bytes, body closed = %t; want at most %d bytes and a closed body",
+					body.bytesRead, body.closed, maxDIDDocumentSize+1)
+			}
+		})
+	}
+}
+
+func TestResolveDIDSkipsRequestsOnPreflightErrors(t *testing.T) {
+	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Fatal("invalid DID or canceled context reached HTTPS")
+		return nil, nil
+	}))}
+	for _, did := range []string{"not-a-did", "did:key:zExampleKey", "did:plc:alice"} {
+		if doc, err := identity.ResolveDID(t.Context(), did); doc != nil || err == nil {
+			t.Errorf("ResolveDID(%q) = (%+v, %v), want DID validation error", did, doc, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if doc, err := identity.ResolveDID(ctx, "did:web:alice.example.com"); doc != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("ResolveDID = (%+v, %v), want cancellation error", doc, err)
+	}
+}
+
+func TestResolveDIDDoesNotFollowRedirects(t *testing.T) {
+	identity := &IdentityClient{client: httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "alice.example.com" {
+			t.Fatal("followed redirect to", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": {"https://other.example.com/did.json"}},
+		}, nil
+	}))}
+	if doc, err := identity.ResolveDID(t.Context(), "did:web:alice.example.com"); doc != nil || !errors.Is(err, httpclient.ErrRedirect) {
+		t.Fatalf("ResolveDID = (%+v, %v), want redirect error", doc, err)
+	}
+}
+
 func TestResolveHandle(t *testing.T) {
 	const didA = "did:plc:alice"
 	const didB = "did:web:bob.example.com"

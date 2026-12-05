@@ -1,9 +1,48 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
+
+// DIDDocument holds a DID and its unverified alias and service claims.
+type DIDDocument struct {
+	ID          string       `json:"id"`
+	AlsoKnownAs []string     `json:"alsoKnownAs,omitempty"`
+	Service     []DIDService `json:"service,omitempty"`
+}
+
+// DIDService is a service entry in a DID document.
+type DIDService struct {
+	ID              string `json:"id"`
+	Type            string `json:"type"`
+	ServiceEndpoint string `json:"serviceEndpoint"`
+}
+
+// ParseDIDDocument decodes a JSON document. Call Validate to check its DID.
+func ParseDIDDocument(data []byte) (*DIDDocument, error) {
+	var doc *DIDDocument
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("parse DID document: %w", err)
+	}
+	if doc == nil {
+		return nil, errors.New("DID document must be a JSON object")
+	}
+	return doc, nil
+}
+
+// Validate checks the document's DID syntax and requires an exact match with expectedDID.
+func (d DIDDocument) Validate(expectedDID string) error {
+	if err := ValidateDID(d.ID); err != nil {
+		return fmt.Errorf("invalid DID document ID: %w", err)
+	}
+	if d.ID != expectedDID {
+		return fmt.Errorf("DID document ID %q does not match expected DID %q", d.ID, expectedDID)
+	}
+	return nil
+}
 
 // ValidateDID checks general AT Protocol DID identifier syntax for any method.
 func ValidateDID(did string) error {
