@@ -1,0 +1,11 @@
+# Local configuration
+.env
+.env.*
+!.env.example
+go.work
+go.work.sum
+
+# Test artifacts
+*.test
+*.test.exe
+coverage.out
