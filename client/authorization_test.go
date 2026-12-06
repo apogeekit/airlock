@@ -35,28 +35,12 @@ func TestFetchAuthorizationServerMetadata(t *testing.T) {
 					issuer = "https://" + r.Host
 				}
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				fmt.Fprintf(w, `{
-					"issuer": %q,
-					"authorization_endpoint": "https://auth.example/authorize",
-					"token_endpoint": "https://auth.example/token",
-					"pushed_authorization_request_endpoint": "https://auth.example/par",
-					"scopes_supported": ["atproto"],
-					"response_types_supported": ["code"],
-					"grant_types_supported": ["authorization_code", "refresh_token"],
-					"code_challenge_methods_supported": ["S256"],
-					"token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
-					"token_endpoint_auth_signing_alg_values_supported": ["ES256"],
-					"dpop_signing_alg_values_supported": ["ES256"],
-					"authorization_response_iss_parameter_supported": true,
-					"require_pushed_authorization_requests": true,
-					"client_id_metadata_document_supported": true,
-					"require_request_uri_registration": true
-				}`, issuer)
+				fmt.Fprint(w, authorizationServerMetadataJSON(issuer))
 			}))
 			defer server.Close()
 
 			client := newHTTPOnlyTestClient(t, server.Client().Transport)
-			metadata, err := client.FetchAuthorizationServerMetadata(context.Background(), server.URL+tt.suffix)
+			metadata, err := client.fetchAuthorizationServerMetadata(context.Background(), server.URL+tt.suffix)
 			if tt.responseIssuer != "" {
 				if err == nil || metadata != nil || !strings.Contains(err.Error(), "does not match expected issuer") {
 					t.Fatalf("got (%+v, %v), want an issuer mismatch", metadata, err)
@@ -68,6 +52,26 @@ func TestFetchAuthorizationServerMetadata(t *testing.T) {
 			}
 		})
 	}
+}
+
+func authorizationServerMetadataJSON(issuer string) string {
+	return fmt.Sprintf(`{
+		"issuer": %q,
+		"authorization_endpoint": "https://auth.example/authorize",
+		"token_endpoint": "https://auth.example/token",
+		"pushed_authorization_request_endpoint": "https://auth.example/par",
+		"scopes_supported": ["atproto"],
+		"response_types_supported": ["code"],
+		"grant_types_supported": ["authorization_code", "refresh_token"],
+		"code_challenge_methods_supported": ["S256"],
+		"token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+		"token_endpoint_auth_signing_alg_values_supported": ["ES256"],
+		"dpop_signing_alg_values_supported": ["ES256"],
+		"authorization_response_iss_parameter_supported": true,
+		"require_pushed_authorization_requests": true,
+		"client_id_metadata_document_supported": true,
+		"require_request_uri_registration": true
+	}`, issuer)
 }
 
 func TestFetchAuthorizationServerMetadataRejectsInvalidIssuerBeforeRequest(t *testing.T) {
@@ -82,7 +86,7 @@ func TestFetchAuthorizationServerMetadataRejectsInvalidIssuerBeforeRequest(t *te
 		"https://auth.example/.well-known/oauth-authorization-server",
 		"https://auth.example#",
 	} {
-		if metadata, err := client.FetchAuthorizationServerMetadata(context.Background(), issuer); err == nil || metadata != nil || !strings.Contains(err.Error(), "invalid issuer") {
+		if metadata, err := client.fetchAuthorizationServerMetadata(context.Background(), issuer); err == nil || metadata != nil || !strings.Contains(err.Error(), "invalid issuer") {
 			t.Errorf("issuer %q: got (%+v, %v), want an invalid issuer error", issuer, metadata, err)
 		}
 	}
@@ -99,7 +103,7 @@ func TestFetchAuthorizationServerMetadataRejectsRedirect(t *testing.T) {
 	defer server.Close()
 
 	client := newHTTPOnlyTestClient(t, server.Client().Transport)
-	if metadata, err := client.FetchAuthorizationServerMetadata(context.Background(), server.URL); !errors.Is(err, httpclient.ErrRedirect) || metadata != nil {
+	if metadata, err := client.fetchAuthorizationServerMetadata(context.Background(), server.URL); !errors.Is(err, httpclient.ErrRedirect) || metadata != nil {
 		t.Fatalf("got (%+v, %v), want a redirect error", metadata, err)
 	}
 }

@@ -10,9 +10,9 @@ import (
 
 // ATProtoOAuthClient resolves AT Protocol identities and discovers OAuth metadata.
 type ATProtoOAuthClient interface {
-	// ResolveIdentity resolves a handle, verifies the DID document claims it,
-	// and returns the identity with its PDS origin.
-	ResolveIdentity(ctx context.Context, handle string) (*model.Identity, error)
+	// Discover returns the verified identity for a handle and the validated
+	// metadata for the authorization server advertised by its PDS.
+	Discover(ctx context.Context, handle string) (*model.AuthorizationContext, error)
 
 	// ResolveHandle queries DNS first, then checks the handle's HTTPS endpoint.
 	// A valid DNS DID is sufficient if the HTTPS transport fails.
@@ -30,10 +30,6 @@ type ATProtoOAuthClient interface {
 
 	// FetchProtectedResourceMetadata fetches OAuth metadata for a PDS origin.
 	FetchProtectedResourceMetadata(ctx context.Context, pdsURL string) (*model.ProtectedResourceMetadata, error)
-
-	// FetchAuthorizationServerMetadata accepts an issuer origin with an optional
-	// root slash and requires the returned issuer to match the origin exactly.
-	FetchAuthorizationServerMetadata(ctx context.Context, issuer string) (*model.AuthorizationServerMetadata, error)
 }
 
 type atProtoOAuthClient struct {

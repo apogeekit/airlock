@@ -9,7 +9,7 @@ import (
 	"github.com/apogeekit/airlock/model"
 )
 
-func (c *atProtoOAuthClient) FetchAuthorizationServerMetadata(
+func (c *atProtoOAuthClient) fetchAuthorizationServerMetadata(
 	ctx context.Context,
 	issuer string,
 ) (*model.AuthorizationServerMetadata, error) {

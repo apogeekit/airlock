@@ -29,7 +29,7 @@ type TXTResolver interface {
 	LookupTXT(ctx context.Context, name string) ([]string, error)
 }
 
-func (c *atProtoOAuthClient) ResolveIdentity(ctx context.Context, handle string) (*model.Identity, error) {
+func (c *atProtoOAuthClient) resolveIdentity(ctx context.Context, handle string) (*model.Identity, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

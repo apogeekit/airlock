@@ -97,17 +97,14 @@ func TestResolveIdentity(t *testing.T) {
 					return nil, nil
 				}
 			}))
-			client, err := NewATProtoOAuthClient(httpClient, resolver)
-			if err != nil {
-				t.Fatal(err)
-			}
-			identity, err := client.ResolveIdentity(t.Context(), "Alice.COM")
+			client := &atProtoOAuthClient{httpClient: httpClient, resolver: resolver}
+			identity, err := client.resolveIdentity(t.Context(), "Alice.COM")
 			if tt.wantErr != "" {
 				if identity != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("ResolveIdentity() = (%+v, %v), want nil identity and %q error", identity, err, tt.wantErr)
+					t.Fatalf("resolveIdentity() = (%+v, %v), want nil identity and %q error", identity, err, tt.wantErr)
 				}
 			} else if err != nil || identity == nil || identity.Handle.String() != handle || identity.DID != did || identity.PDS != pds {
-				t.Fatalf("ResolveIdentity() = (%+v, %v), want handle %q, DID %q, PDS %q", identity, err, handle, did, pds)
+				t.Fatalf("resolveIdentity() = (%+v, %v), want handle %q, DID %q, PDS %q", identity, err, handle, did, pds)
 			}
 		})
 	}
@@ -123,12 +120,9 @@ func TestResolveIdentityStopsWhenHandleNotFound(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
 	}))
-	client, err := NewATProtoOAuthClient(httpClient, resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if identity, err := client.ResolveIdentity(t.Context(), "alice.com"); identity != nil || !errors.Is(err, ErrHandleNotFound) {
-		t.Fatalf("ResolveIdentity() = (%+v, %v), want nil identity and handle not found error", identity, err)
+	client := &atProtoOAuthClient{httpClient: httpClient, resolver: resolver}
+	if identity, err := client.resolveIdentity(t.Context(), "alice.com"); identity != nil || !errors.Is(err, ErrHandleNotFound) {
+		t.Fatalf("resolveIdentity() = (%+v, %v), want nil identity and handle not found error", identity, err)
 	}
 }
 
@@ -443,8 +437,8 @@ func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
 		if did, err := oauthClient.ResolveHandleHTTPS(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandleHTTPS(%q) = (%q, %v), want a handle validation error", handle, did, err)
 		}
-		if identity, err := oauthClient.ResolveIdentity(t.Context(), handle); identity != nil || err == nil {
-			t.Errorf("ResolveIdentity(%q) = (%+v, %v), want a handle validation error", handle, identity, err)
+		if discovered, err := oauthClient.Discover(t.Context(), handle); discovered != nil || err == nil {
+			t.Errorf("Discover(%q) = (%+v, %v), want a handle validation error", handle, discovered, err)
 		}
 	}
 }

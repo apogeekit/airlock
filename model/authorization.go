@@ -9,6 +9,11 @@ import (
 	"strings"
 )
 
+type AuthorizationContext struct {
+	Identity            Identity
+	AuthorizationServer AuthorizationServerMetadata
+}
+
 // AuthorizationServerMetadata describes an AT Protocol OAuth authorization server.
 // See https://atproto.com/specs/oauth#server-metadata.
 type AuthorizationServerMetadata struct {

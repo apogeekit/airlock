@@ -18,15 +18,11 @@ func TestNewATProtoOAuthClientRequiresDependencies(t *testing.T) {
 	}
 }
 
-func newHTTPOnlyTestClient(t *testing.T, transport http.RoundTripper) ATProtoOAuthClient {
+func newHTTPOnlyTestClient(t *testing.T, transport http.RoundTripper) *atProtoOAuthClient {
 	t.Helper()
 	resolver := txtResolverFunc(func(context.Context, string) ([]string, error) {
 		t.Fatal("unexpected TXT lookup")
 		return nil, nil
 	})
-	client, err := NewATProtoOAuthClient(httpclient.NewHttpClient(transport), resolver)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client
+	return &atProtoOAuthClient{httpClient: httpclient.NewHttpClient(transport), resolver: resolver}
 }
