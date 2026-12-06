@@ -103,12 +103,13 @@ func TestPublicJWKInvalidKey(t *testing.T) {
 			key  []byte
 		}{curve.Params().Name, encoded})
 	}
+	config := ClientConfig{BaseURL: "https://backend.example", Scope: "atproto"}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got, err := PublicJWK(tt.key); err == nil || got != nil {
 				t.Fatalf("PublicJWK = (%v, %v), want nil JWK and an error", got, err)
 			}
-			if got, err := NewClientMetadata("https://backend.example", tt.key); err == nil || got != nil {
+			if got, err := NewClientMetadata(tt.key, config); err == nil || got != nil {
 				t.Fatalf("NewClientMetadata = (%v, %v), want nil metadata and an error", got, err)
 			}
 		})

@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
+const atprotoScope = "atproto"
+
 type ClientMetadata struct {
 	ClientID                    string   `json:"client_id"`
-	ClientName                  string   `json:"client_name"`
+	ClientName                  string   `json:"client_name,omitempty"`
 	ApplicationType             string   `json:"application_type"`
 	GrantTypes                  []string `json:"grant_types"`
 	ResponseTypes               []string `json:"response_types"`
@@ -33,30 +36,59 @@ type JWK struct {
 	Y   string `json:"y"`
 }
 
+// ClientConfig supplies the application-specific fields for client metadata.
+type ClientConfig struct {
+	BaseURL    string
+	ClientName string
+	Scope      string // Space-separated OAuth scopes, including "atproto".
+}
+
 // NewClientMetadata builds OAuth metadata using an uncompressed SEC 1 P-256 public key.
-func NewClientMetadata(
-	baseURL string,
-	publicKeySEC1 []byte,
-) (*ClientMetadata, error) {
+func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetadata, error) {
+	if err := validateClientScope(config.Scope); err != nil {
+		return nil, fmt.Errorf("client metadata: %w", err)
+	}
 	jwk, err := PublicJWK(publicKeySEC1)
 	if err != nil {
 		return nil, fmt.Errorf("client metadata: %w", err)
 	}
 
-	baseURL = strings.TrimRight(baseURL, "/")
+	baseURL := strings.TrimRight(config.BaseURL, "/")
 	return &ClientMetadata{
 		ClientID:                    baseURL + "/oauth/client-metadata.json",
-		ClientName:                  "TRMNL ATProto",
+		ClientName:                  config.ClientName,
 		ApplicationType:             "web",
 		GrantTypes:                  []string{"authorization_code", "refresh_token"},
 		ResponseTypes:               []string{"code"},
 		RedirectURIs:                []string{baseURL + "/oauth/callback"},
-		Scope:                       "atproto",
+		Scope:                       config.Scope,
 		TokenEndpointAuthMethod:     "private_key_jwt",
 		TokenEndpointAuthSigningAlg: "ES256",
 		DPoPBoundAccessTokens:       true,
 		JWKS:                        JWKS{Keys: []JWK{*jwk}},
 	}, nil
+}
+
+func validateClientScope(scope string) error {
+	if scope == "" {
+		return fmt.Errorf("scope is required")
+	}
+	tokens := strings.Split(scope, " ")
+	for _, token := range tokens {
+		// https://www.rfc-editor.org/rfc/rfc6749#section-3.3
+		if token == "" || strings.ContainsFunc(token, func(r rune) bool {
+			return r < '!' || r > '~' || r == '"' || r == '\\'
+		}) {
+			return fmt.Errorf("invalid scope token %q", token)
+		}
+	}
+	if !slices.Contains(tokens, atprotoScope) {
+		return fmt.Errorf("scope must include %q", atprotoScope)
+	}
+	if slices.Contains(tokens, "transition:chat.bsky") && !slices.Contains(tokens, "transition:generic") {
+		return fmt.Errorf("transition:chat.bsky requires transition:generic")
+	}
+	return nil
 }
 
 // References:

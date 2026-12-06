@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +21,10 @@ func TestNewClientMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode public key: %v", err)
 	}
-	metadata, err := NewClientMetadata("https://backend.example", keyBytes)
+	metadata, err := NewClientMetadata(keyBytes, ClientConfig{
+		BaseURL: "https://backend.example/",
+		Scope:   "atproto",
+	})
 	if err != nil {
 		t.Fatalf("create metadata: %v", err)
 	}
@@ -28,10 +32,12 @@ func TestNewClientMetadata(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal metadata: %v", err)
 	}
+	if bytes.Contains(data, []byte(`"client_name":`)) {
+		t.Error("unnamed client metadata JSON contains client_name, want it omitted")
+	}
 
 	var got struct {
 		ClientID                    string   `json:"client_id"`
-		ClientName                  string   `json:"client_name"`
 		ApplicationType             string   `json:"application_type"`
 		GrantTypes                  []string `json:"grant_types"`
 		ResponseTypes               []string `json:"response_types"`
@@ -58,7 +64,6 @@ func TestNewClientMetadata(t *testing.T) {
 		got  string
 		want string
 	}{
-		{"client_name", got.ClientName, "TRMNL ATProto"},
 		{"application_type", got.ApplicationType, "web"},
 		{"scope", got.Scope, "atproto"},
 		{"token_endpoint_auth_method", got.TokenEndpointAuthMethod, "private_key_jwt"},
@@ -107,6 +112,79 @@ func TestNewClientMetadata(t *testing.T) {
 	privateScalar := base64.RawURLEncoding.EncodeToString(key.D.FillBytes(make([]byte, 32)))
 	if bytes.Contains(data, []byte(privateScalar)) {
 		t.Error("JSON contains the private signing scalar")
+	}
+
+	t.Run("application metadata", func(t *testing.T) {
+		config := ClientConfig{
+			BaseURL:    "https://backend.example",
+			ClientName: "Example App",
+			Scope:      "atproto repo:app.bsky.feed.post?action=create",
+		}
+		metadata, err := NewClientMetadata(keyBytes, config)
+		if err != nil {
+			t.Fatalf("create metadata: %v", err)
+		}
+		data, err := json.Marshal(metadata)
+		if err != nil {
+			t.Fatalf("marshal metadata: %v", err)
+		}
+		var got struct {
+			ClientName string `json:"client_name"`
+			Scope      string `json:"scope"`
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatalf("decode metadata JSON: %v", err)
+		}
+		if got.ClientName != config.ClientName {
+			t.Errorf("client_name = %q, want %q", got.ClientName, config.ClientName)
+		}
+		if got.Scope != config.Scope {
+			t.Errorf("scope = %q, want %q", got.Scope, config.Scope)
+		}
+	})
+}
+
+func TestNewClientMetadataScope(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate signing key: %v", err)
+	}
+	keyBytes, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatalf("encode public key: %v", err)
+	}
+
+	for _, tt := range []struct {
+		name    string
+		scope   string
+		wantErr string
+	}{
+		{"sign-in only", "atproto", ""},
+		{"generic", "transition:generic atproto", ""},
+		{"chat with generic", "atproto transition:chat.bsky transition:generic", ""},
+		{"email without generic", "atproto transition:email", ""},
+		{"missing scope", "", "scope is required"},
+		{"missing atproto", "transition:generic", `must include "atproto"`},
+		{"atproto must be an exact token", "not-atproto", `must include "atproto"`},
+		{"atproto is case-sensitive", "ATProto", `must include "atproto"`},
+		{"chat without generic", "atproto transition:chat.bsky", "transition:chat.bsky requires transition:generic"},
+		{"tab delimiter", "atproto\ttransition:generic", "invalid scope token"},
+		{"repeated spaces", "atproto  transition:generic", "invalid scope token"},
+		{"trailing space", "atproto ", "invalid scope token"},
+		{"non-ASCII", "atproto repo:québec.example.post", "invalid scope token"},
+		{"double quotes", `atproto "transition:generic"`, "invalid scope token"},
+		{"backslash", `atproto repo:example\post`, "invalid scope token"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewClientMetadata(keyBytes, ClientConfig{BaseURL: "https://backend.example", Scope: tt.scope})
+			if tt.wantErr != "" {
+				if got != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("NewClientMetadata = (%+v, %v), want nil metadata and error containing %q", got, err, tt.wantErr)
+				}
+			} else if err != nil || got == nil || got.Scope != tt.scope {
+				t.Fatalf("NewClientMetadata = (%+v, %v), want metadata with scope %q", got, err, tt.scope)
+			}
+		})
 	}
 }
 

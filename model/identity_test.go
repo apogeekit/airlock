@@ -117,6 +117,7 @@ func TestDIDDocumentPDSEndpoint(t *testing.T) {
 	relative := DIDService{ID: "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.alice.com"}
 	qualified := DIDService{ID: did + "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.bob.com:8443/"}
 	invalid := DIDService{ID: "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.alice.com/path"}
+	otherDID := DIDService{ID: "did:web:bob.com#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.bob.com"}
 	unrelated := []DIDService{
 		{ID: "#other", Type: pdsType},
 		{ID: "#atproto_pds", Type: "OtherService"},
@@ -130,6 +131,8 @@ func TestDIDDocumentPDSEndpoint(t *testing.T) {
 	}{
 		{"relative ID", []DIDService{relative}, "https://pds.alice.com", ""},
 		{"fully qualified ID", []DIDService{qualified}, "https://pds.bob.com:8443", ""},
+		{"different DID does not match", []DIDService{otherDID}, "", "no PDS service"},
+		{"different DID is skipped", []DIDService{otherDID, relative}, "https://pds.alice.com", ""},
 		{"requires matching fragment and type", append(unrelated, relative), "https://pds.alice.com", ""},
 		{"first matching service wins", []DIDService{qualified, relative}, "https://pds.bob.com:8443", ""},
 		{"invalid first match is not skipped", []DIDService{invalid, qualified}, "", "invalid PDS endpoint"},

@@ -69,11 +69,13 @@ func (d DIDDocument) ClaimedHandle() (Handle, error) {
 }
 
 // PDSEndpoint returns the validated HTTPS origin of the first matching PDS service.
+// A matching service ID is #atproto_pds or the document's DID followed by #atproto_pds.
 // An invalid endpoint on that entry is an error, even if a later entry is valid.
 func (d DIDDocument) PDSEndpoint() (string, error) {
+	const relativeID = "#" + commons.PDSServiceFragment
+	qualifiedID := d.ID + relativeID
 	for _, service := range d.Service {
-		_, fragment, _ := strings.Cut(service.ID, "#")
-		if fragment != commons.PDSServiceFragment || service.Type != commons.PDSServiceType {
+		if service.Type != commons.PDSServiceType || (service.ID != relativeID && service.ID != qualifiedID) {
 			continue
 		}
 		origin, err := commons.ParsePDSOrigin(service.ServiceEndpoint)

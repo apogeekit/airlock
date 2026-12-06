@@ -63,7 +63,7 @@ func (m AuthorizationServerMetadata) validate() error {
 		values   []string
 		required []string
 	}{
-		{"scopes_supported", m.ScopesSupported, []string{"atproto"}},
+		{"scopes_supported", m.ScopesSupported, []string{atprotoScope}},
 		{"response_types_supported", m.ResponseTypesSupported, []string{"code"}},
 		{"grant_types_supported", m.GrantTypesSupported, []string{"authorization_code", "refresh_token"}},
 		{"code_challenge_methods_supported", m.CodeChallengeMethodsSupported, []string{"S256"}},
