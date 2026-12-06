@@ -70,3 +70,81 @@ func TestDIDDocumentValidateID(t *testing.T) {
 		})
 	}
 }
+
+func TestDIDDocumentClaimedHandle(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		aliases []string
+		want    string
+	}{
+		{
+			name:    "first syntactically valid alias",
+			aliases: []string{"https://alice.com", "at://not-a-handle", "at://Alice.COM", "at://bob.com"},
+			want:    "alice.com",
+		},
+		{
+			name:    "handle URI cannot have extra components",
+			aliases: []string{"at://bob.com/", "at://bob.com?x=1", "at://bob.com#id", "at://bob.com:443", "at://alice.com"},
+			want:    "alice.com",
+		},
+		{
+			name:    "syntax is independent of resolution policy",
+			aliases: []string{"at://alice.invalid", "at://alice.com"},
+			want:    "alice.invalid",
+		},
+		{name: "no aliases"},
+		{name: "no handle URIs", aliases: []string{"alice.com", "https://alice.com", "at://did:plc:alice"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := DIDDocument{AlsoKnownAs: tt.aliases}
+			handle, err := doc.ClaimedHandle()
+			if tt.want == "" {
+				if handle != (Handle{}) || err == nil {
+					t.Fatalf("ClaimedHandle() = (%q, %v), want an empty handle and an error", handle, err)
+				}
+			} else if handle.String() != tt.want || err != nil {
+				t.Fatalf("ClaimedHandle() = (%q, %v), want %q", handle, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDIDDocumentPDSEndpoint(t *testing.T) {
+	const (
+		did     = "did:web:alice.com"
+		pdsType = "AtprotoPersonalDataServer"
+	)
+	relative := DIDService{ID: "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.alice.com"}
+	qualified := DIDService{ID: did + "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.bob.com:8443/"}
+	invalid := DIDService{ID: "#atproto_pds", Type: pdsType, ServiceEndpoint: "https://pds.alice.com/path"}
+	unrelated := []DIDService{
+		{ID: "#other", Type: pdsType},
+		{ID: "#atproto_pds", Type: "OtherService"},
+		{ID: did + "#other#atproto_pds", Type: pdsType},
+	}
+	for _, tt := range []struct {
+		name     string
+		services []DIDService
+		want     string
+		wantErr  string
+	}{
+		{"relative ID", []DIDService{relative}, "https://pds.alice.com", ""},
+		{"fully qualified ID", []DIDService{qualified}, "https://pds.bob.com:8443", ""},
+		{"requires matching fragment and type", append(unrelated, relative), "https://pds.alice.com", ""},
+		{"first matching service wins", []DIDService{qualified, relative}, "https://pds.bob.com:8443", ""},
+		{"invalid first match is not skipped", []DIDService{invalid, qualified}, "", "invalid PDS endpoint"},
+		{"no matching service", unrelated, "", "no PDS service"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := DIDDocument{ID: did, Service: tt.services}
+			endpoint, err := doc.PDSEndpoint()
+			if tt.wantErr != "" {
+				if endpoint != "" || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("PDSEndpoint() = (%q, %v), want an empty endpoint and %q error", endpoint, err, tt.wantErr)
+				}
+			} else if endpoint != tt.want || err != nil {
+				t.Fatalf("PDSEndpoint() = (%q, %v), want %q", endpoint, err, tt.want)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
 	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
 )
 
@@ -17,7 +18,7 @@ func (c *atProtoOAuthClient) FetchAuthorizationServerMetadata(
 		return nil, fmt.Errorf("fetch authorization server metadata: invalid issuer: %w", err)
 	}
 
-	endpoint := model.BuildEndpointURL(issuer, model.AuthorizationServerMetadataPath)
+	endpoint := commons.BuildEndpointURL(issuer, commons.AuthorizationServerMetadataPath)
 	data, err := c.fetchOAuthMetadata(ctx, endpoint)
 	if err != nil {
 		return nil, fmt.Errorf("fetch authorization server metadata: %w", err)

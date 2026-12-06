@@ -8,8 +8,12 @@ import (
 	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
-// ATProtoOAuthClient resolves handles and discovers AT Protocol OAuth metadata.
+// ATProtoOAuthClient resolves AT Protocol identities and discovers OAuth metadata.
 type ATProtoOAuthClient interface {
+	// ResolveIdentity resolves a handle, verifies the DID document claims it,
+	// and returns the identity with its PDS origin.
+	ResolveIdentity(ctx context.Context, handle string) (*model.Identity, error)
+
 	// ResolveHandle queries DNS first, then checks the handle's HTTPS endpoint.
 	// A valid DNS DID is sufficient if the HTTPS transport fails.
 	ResolveHandle(ctx context.Context, handle string) (string, error)

@@ -1,7 +1,9 @@
 package client
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -9,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
 	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
 )
 
@@ -16,6 +19,117 @@ type txtResolverFunc func(context.Context, string) ([]string, error)
 
 func (f txtResolverFunc) LookupTXT(ctx context.Context, name string) ([]string, error) {
 	return f(ctx, name)
+}
+
+func TestResolveIdentity(t *testing.T) {
+	const (
+		handle = "alice.com"
+		did    = "did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+		pds    = "https://pds.alice.com"
+	)
+	for _, tt := range []struct {
+		name      string
+		changeDoc func(*model.DIDDocument)
+		wantErr   string
+	}{
+		{name: "confirmed identity"},
+		{
+			name:      "document ID mismatch",
+			changeDoc: func(doc *model.DIDDocument) { doc.ID = "did:web:bob.com" },
+			wantErr:   "does not match expected DID",
+		},
+		{
+			name:      "no claimed handle",
+			changeDoc: func(doc *model.DIDDocument) { doc.AlsoKnownAs = nil },
+			wantErr:   "no valid claimed handle",
+		},
+		{
+			name: "matching later alias does not confirm the handle",
+			changeDoc: func(doc *model.DIDDocument) {
+				doc.AlsoKnownAs = []string{"at://not-a-handle", "at://bob.com", "at://alice.com"}
+			},
+			wantErr: "does not match requested handle",
+		},
+		{
+			name:      "invalid PDS endpoint",
+			changeDoc: func(doc *model.DIDDocument) { doc.Service[0].ServiceEndpoint = "http://pds.alice.com" },
+			wantErr:   "invalid PDS endpoint",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := model.DIDDocument{
+				ID:          did,
+				AlsoKnownAs: []string{"https://alice.com", "at://not-a-handle", "at://ALICE.com", "at://bob.com"},
+				Service: []model.DIDService{{
+					ID:              did + "#atproto_pds",
+					Type:            "AtprotoPersonalDataServer",
+					ServiceEndpoint: pds + "/",
+				}},
+			}
+			if tt.changeDoc != nil {
+				tt.changeDoc(&doc)
+			}
+			data, err := json.Marshal(doc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resolver := txtResolverFunc(func(_ context.Context, name string) ([]string, error) {
+				if name != "_atproto."+handle+"." {
+					t.Errorf("unexpected TXT lookup: %s", name)
+				}
+				return []string{"did=" + did}, nil
+			})
+			httpClient := httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet {
+					t.Errorf("got %s %s, want GET", req.Method, req.URL)
+				}
+				switch req.URL.String() {
+				case "https://" + handle + "/.well-known/atproto-did":
+					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+				case "https://plc.directory/" + did:
+					return &http.Response{
+						StatusCode: http.StatusOK,
+						Header:     http.Header{"Content-Type": {"application/did+json"}},
+						Body:       io.NopCloser(bytes.NewReader(data)),
+					}, nil
+				default:
+					t.Fatalf("unexpected HTTP request: %s", req.URL)
+					return nil, nil
+				}
+			}))
+			client, err := NewATProtoOAuthClient(httpClient, resolver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			identity, err := client.ResolveIdentity(t.Context(), "Alice.COM")
+			if tt.wantErr != "" {
+				if identity != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("ResolveIdentity() = (%+v, %v), want nil identity and %q error", identity, err, tt.wantErr)
+				}
+			} else if err != nil || identity == nil || identity.Handle.String() != handle || identity.DID != did || identity.PDS != pds {
+				t.Fatalf("ResolveIdentity() = (%+v, %v), want handle %q, DID %q, PDS %q", identity, err, handle, did, pds)
+			}
+		})
+	}
+}
+
+func TestResolveIdentityStopsWhenHandleNotFound(t *testing.T) {
+	resolver := txtResolverFunc(func(context.Context, string) ([]string, error) {
+		return nil, nil
+	})
+	httpClient := httpclient.NewHttpClient(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() != "https://alice.com/.well-known/atproto-did" {
+			t.Fatalf("unexpected HTTP request: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+	}))
+	client, err := NewATProtoOAuthClient(httpClient, resolver)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if identity, err := client.ResolveIdentity(t.Context(), "alice.com"); identity != nil || !errors.Is(err, ErrHandleNotFound) {
+		t.Fatalf("ResolveIdentity() = (%+v, %v), want nil identity and handle not found error", identity, err)
+	}
 }
 
 func TestResolveDIDFetchesDocuments(t *testing.T) {
@@ -328,6 +442,9 @@ func TestResolveHandleValidatesBeforeLookup(t *testing.T) {
 		}
 		if did, err := oauthClient.ResolveHandleHTTPS(t.Context(), handle); did != "" || err == nil {
 			t.Errorf("ResolveHandleHTTPS(%q) = (%q, %v), want a handle validation error", handle, did, err)
+		}
+		if identity, err := oauthClient.ResolveIdentity(t.Context(), handle); identity != nil || err == nil {
+			t.Errorf("ResolveIdentity(%q) = (%+v, %v), want a handle validation error", handle, identity, err)
 		}
 	}
 }

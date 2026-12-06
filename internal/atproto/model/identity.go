@@ -5,7 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
 )
+
+// Identity pairs a DID with its confirmed handle and the PDS origin from its DID document.
+type Identity struct {
+	Handle Handle
+	DID    string
+	PDS    string
+}
 
 // DIDDocument holds a DID and its unverified alias and service claims.
 type DIDDocument struct {
@@ -35,7 +44,7 @@ func ParseDIDDocument(data []byte) (*DIDDocument, error) {
 
 // Validate checks the document's DID syntax and requires an exact match with expectedDID.
 func (d DIDDocument) Validate(expectedDID string) error {
-	if err := ValidateDID(d.ID); err != nil {
+	if err := commons.ValidateDID(d.ID); err != nil {
 		return fmt.Errorf("invalid DID document ID: %w", err)
 	}
 	if d.ID != expectedDID {
@@ -44,41 +53,34 @@ func (d DIDDocument) Validate(expectedDID string) error {
 	return nil
 }
 
-// ValidateDID checks general AT Protocol DID identifier syntax for any method.
-func ValidateDID(did string) error {
-	if len(did) > 2048 {
-		return errors.New("DID exceeds 2048 characters")
-	}
-
-	remainder, ok := strings.CutPrefix(did, "did:")
-	if !ok {
-		return errors.New("DID must start with lowercase did:")
-	}
-	method, identifier, ok := strings.Cut(remainder, ":")
-	if !ok || method == "" || identifier == "" {
-		return errors.New("DID must contain a nonempty method and identifier")
-	}
-	for _, char := range method {
-		if char < 'a' || char > 'z' {
-			return errors.New("DID method must contain only lowercase ASCII letters")
+// ClaimedHandle returns the first syntactically valid handle in alsoKnownAs.
+// It does not verify that the handle resolves back to the document's DID.
+func (d DIDDocument) ClaimedHandle() (Handle, error) {
+	for _, alias := range d.AlsoKnownAs {
+		raw, ok := strings.CutPrefix(alias, commons.ATURIPrefix)
+		if !ok {
+			continue
+		}
+		if handle, err := NewHandle(raw); err == nil {
+			return handle, nil
 		}
 	}
-
-	last := identifier[len(identifier)-1]
-	if last == ':' || last == '%' {
-		return errors.New("DID identifier must end with an ASCII letter, digit, period, underscore, or hyphen")
-	}
-	// General syntax validation may defer percent-escape checks to resolution.
-	for _, char := range identifier {
-		if !isASCIIAlphanumeric(char) && !strings.ContainsRune("._:%-", char) {
-			return errors.New("DID identifier contains an invalid character")
-		}
-	}
-	return nil
+	return Handle{}, errors.New("DID document has no valid claimed handle in alsoKnownAs")
 }
 
-func isASCIIAlphanumeric(char rune) bool {
-	return char >= 'a' && char <= 'z' ||
-		char >= 'A' && char <= 'Z' ||
-		char >= '0' && char <= '9'
+// PDSEndpoint returns the validated HTTPS origin of the first matching PDS service.
+// An invalid endpoint on that entry is an error, even if a later entry is valid.
+func (d DIDDocument) PDSEndpoint() (string, error) {
+	for _, service := range d.Service {
+		_, fragment, _ := strings.Cut(service.ID, "#")
+		if fragment != commons.PDSServiceFragment || service.Type != commons.PDSServiceType {
+			continue
+		}
+		origin, err := commons.ParsePDSOrigin(service.ServiceEndpoint)
+		if err != nil {
+			return "", fmt.Errorf("invalid PDS endpoint for service %q: %w", service.ID, err)
+		}
+		return origin.String(), nil
+	}
+	return "", errors.New("DID document has no PDS service")
 }
