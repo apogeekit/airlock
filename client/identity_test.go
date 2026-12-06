@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
+	"github.com/apogeekit/airlock/httpclient"
+	"github.com/apogeekit/airlock/model"
 )
 
 type txtResolverFunc func(context.Context, string) ([]string, error)

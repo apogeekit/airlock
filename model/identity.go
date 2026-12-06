@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
+	"github.com/apogeekit/airlock/commons"
 )
 
 // Identity pairs a DID with its confirmed handle and the PDS origin from its DID document.

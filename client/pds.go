@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
+	"github.com/apogeekit/airlock/commons"
+	"github.com/apogeekit/airlock/model"
 )
 
 func (c *atProtoOAuthClient) FetchProtectedResourceMetadata(

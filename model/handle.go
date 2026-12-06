@@ -3,7 +3,7 @@ package model
 import (
 	"strings"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
+	"github.com/apogeekit/airlock/commons"
 )
 
 // Handle represents an AT Protocol handle in its canonical lowercase form.

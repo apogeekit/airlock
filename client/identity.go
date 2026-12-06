@@ -10,8 +10,8 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/commons"
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
+	"github.com/apogeekit/airlock/commons"
+	"github.com/apogeekit/airlock/model"
 )
 
 const maxDIDDocumentSize = 1 << 20 // 1 MiB

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
+	"github.com/apogeekit/airlock/httpclient"
 )
 
 func TestFetchAuthorizationServerMetadata(t *testing.T) {

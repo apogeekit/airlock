@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
+	"github.com/apogeekit/airlock/httpclient"
 )
 
 func TestNewATProtoOAuthClientRequiresDependencies(t *testing.T) {

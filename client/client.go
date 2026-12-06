@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/solimaniac/trmnl-atproto/internal/atproto/model"
-	httpclient "github.com/solimaniac/trmnl-atproto/internal/client"
+	"github.com/apogeekit/airlock/httpclient"
+	"github.com/apogeekit/airlock/model"
 )
 
 // ATProtoOAuthClient resolves AT Protocol identities and discovers OAuth metadata.
