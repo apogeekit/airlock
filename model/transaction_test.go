@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,6 +103,30 @@ func TestNewAuthorizationTransactionRejectsInvalidInputs(t *testing.T) {
 					got != nil, err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestAuthorizationTransactionJSONRoundTripPreservesIdentity(t *testing.T) {
+	handle, err := NewHandle("alice.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Identity{
+		Handle: handle,
+		DID:    "did:web:alice.example.com",
+		PDS:    "https://pds.example.com",
+	}
+	transaction := AuthorizationTransaction{AuthorizationContext: AuthorizationContext{Identity: want}}
+	data, err := json.Marshal(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded AuthorizationTransaction
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got := decoded.AuthorizationContext.Identity; got != want {
+		t.Errorf("decoded identity = %+v, want %+v", got, want)
 	}
 }
 
