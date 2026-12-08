@@ -1,0 +1,126 @@
+package model
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestNewAuthorizationTransaction(t *testing.T) {
+	handle, err := NewHandle("alice.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization := &AuthorizationContext{
+		Identity: Identity{
+			Handle: handle,
+			DID:    "did:plc:ewvi7nxzyoun6zhxrhs64oiz",
+			PDS:    "https://pds.example",
+		},
+		AuthorizationServer: AuthorizationServerMetadata{
+			Issuer:                        "https://auth.example",
+			AuthorizationEndpoint:         "https://auth.example/authorize",
+			TokenEndpoint:                 "https://auth.example/token",
+			CodeChallengeMethodsSupported: []string{"S256"},
+		},
+	}
+	client := &ClientMetadata{
+		ClientID:     "https://app.example/oauth/client-metadata.json",
+		RedirectURIs: []string{"https://app.example/oauth/callback", "https://app.example/other/callback"},
+		Scope:        "atproto transition:generic transition:email",
+	}
+	const scope = "atproto transition:email"
+
+	start := time.Now()
+	got, err := NewAuthorizationTransaction(authorization, client, scope)
+	end := time.Now()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.AuthorizationContext, *authorization) {
+		t.Errorf("authorization context = %+v, want %+v", got.AuthorizationContext, *authorization)
+	}
+	if got.ClientID != client.ClientID || got.RedirectURI != client.RedirectURIs[0] || got.Scope != scope {
+		t.Errorf("client ID, redirect URI, and scope = (%q, %q, %q), want (%q, %q, %q)",
+			got.ClientID, got.RedirectURI, got.Scope, client.ClientID, client.RedirectURIs[0], scope)
+	}
+	const lifetime = 10 * time.Minute
+	if got.ExpiresAt.Before(start.Add(lifetime)) || got.ExpiresAt.After(end.Add(lifetime)) {
+		t.Errorf("expiry = %v, want between %v and %v", got.ExpiresAt, start.Add(lifetime), end.Add(lifetime))
+	}
+
+	assertRandomOAuthValue(t, got.State)
+	assertRandomOAuthValue(t, got.PKCE.Verifier)
+	if got.State == got.PKCE.Verifier {
+		t.Error("state and PKCE verifier must be generated independently")
+	}
+	if got.PKCE.Challenge != generateCodeChallenge(got.PKCE.Verifier) {
+		t.Error("PKCE challenge does not match the verifier")
+	}
+
+	next, err := NewAuthorizationTransaction(authorization, client, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.State == got.State || next.PKCE.Verifier == got.PKCE.Verifier || next.PKCE.Challenge == got.PKCE.Challenge {
+		t.Error("a new transaction reused state or PKCE values")
+	}
+}
+
+func TestNewAuthorizationTransactionRejectsInvalidInputs(t *testing.T) {
+	authorization := &AuthorizationContext{}
+	client := &ClientMetadata{
+		ClientID:     "https://app.example/oauth/client-metadata.json",
+		RedirectURIs: []string{"https://app.example/oauth/callback"},
+		Scope:        "atproto transition:generic",
+	}
+	missingID, missingRedirect, emptyRedirect := *client, *client, *client
+	missingID.ClientID = ""
+	missingRedirect.RedirectURIs = nil
+	emptyRedirect.RedirectURIs = []string{""}
+
+	for _, tt := range []struct {
+		name          string
+		authorization *AuthorizationContext
+		client        *ClientMetadata
+		scope         string
+		wantErr       string
+	}{
+		{"missing authorization", nil, client, "atproto", "authorization context is required"},
+		{"missing client", authorization, nil, "atproto", "client metadata with a client ID is required"},
+		{"missing client ID", authorization, &missingID, "atproto", "client ID is required"},
+		{"missing redirect URI", authorization, &missingRedirect, "atproto", "must specify a redirect URI"},
+		{"empty redirect URI", authorization, &emptyRedirect, "atproto", "must specify a redirect URI"},
+		{"missing atproto", authorization, client, "transition:generic", `must include "atproto"`},
+		{"undeclared scope", authorization, client, "atproto transition", `requested scope "transition" is not declared`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewAuthorizationTransaction(tt.authorization, tt.client, tt.scope)
+			if got != nil || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("constructor returned a transaction: %t, error: %v; want no transaction and error containing %q",
+					got != nil, err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestAuthorizationTransactionIsExpired(t *testing.T) {
+	deadline := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
+	transaction := AuthorizationTransaction{ExpiresAt: deadline}
+	for _, tt := range []struct {
+		name string
+		now  time.Time
+		want bool
+	}{
+		{"before", deadline.Add(-time.Nanosecond), false},
+		{"at", deadline, true},
+		{"after", deadline.Add(time.Nanosecond), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := transaction.IsExpired(tt.now); got != tt.want {
+				t.Errorf("IsExpired(%v) = %t, want %t", tt.now, got, tt.want)
+			}
+		})
+	}
+}

@@ -1,0 +1,69 @@
+package model
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+)
+
+const pendingTransactionLifetime = 10 * time.Minute
+
+// AuthorizationTransaction must be bound to the initiating browser session.
+// Keep its PKCE verifier private.
+type AuthorizationTransaction struct {
+	AuthorizationContext AuthorizationContext
+	ClientID             string
+	RedirectURI          string
+	Scope                string
+	PKCE                 PKCE
+	State                string
+	ExpiresAt            time.Time
+}
+
+// NewAuthorizationTransaction uses the client's first redirect URI and only
+// accepts scopes declared in its metadata.
+func NewAuthorizationTransaction(authorization *AuthorizationContext, client *ClientMetadata, scope string) (*AuthorizationTransaction, error) {
+	if authorization == nil {
+		return nil, errors.New("authorization transaction: authorization context is required")
+	}
+	if client == nil || client.ClientID == "" {
+		return nil, errors.New("authorization transaction: client metadata with a client ID is required")
+	}
+	if len(client.RedirectURIs) == 0 || client.RedirectURIs[0] == "" {
+		return nil, errors.New("authorization transaction: client metadata must specify a redirect URI")
+	}
+	if err := validateClientScope(scope); err != nil {
+		return nil, fmt.Errorf("authorization transaction: %w", err)
+	}
+	declaredScopes := strings.Split(client.Scope, " ")
+	for _, token := range strings.Split(scope, " ") {
+		if !slices.Contains(declaredScopes, token) {
+			return nil, fmt.Errorf("authorization transaction: requested scope %q is not declared in client metadata", token)
+		}
+	}
+
+	pkce, err := GeneratePKCE()
+	if err != nil {
+		return nil, fmt.Errorf("authorization transaction: generate PKCE: %w", err)
+	}
+	state, err := GenerateState()
+	if err != nil {
+		return nil, fmt.Errorf("authorization transaction: generate state: %w", err)
+	}
+	return &AuthorizationTransaction{
+		AuthorizationContext: *authorization,
+		ClientID:             client.ClientID,
+		RedirectURI:          client.RedirectURIs[0],
+		Scope:                scope,
+		PKCE:                 pkce,
+		State:                state,
+		ExpiresAt:            time.Now().Add(pendingTransactionLifetime),
+	}, nil
+}
+
+// IsExpired returns true from the deadline onward.
+func (t AuthorizationTransaction) IsExpired(now time.Time) bool {
+	return !now.Before(t.ExpiresAt)
+}
