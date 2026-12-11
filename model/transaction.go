@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,7 +12,6 @@ import (
 const pendingTransactionLifetime = 10 * time.Minute
 
 // AuthorizationTransaction must be bound to the initiating browser session.
-// Keep its PKCE verifier private.
 type AuthorizationTransaction struct {
 	AuthorizationContext AuthorizationContext
 	ClientID             string
@@ -20,6 +20,8 @@ type AuthorizationTransaction struct {
 	PKCE                 PKCE
 	State                string
 	ExpiresAt            time.Time
+
+	dpopKey *ecdsa.PrivateKey // Unexported to keep it out of ordinary JSON.
 }
 
 // NewAuthorizationTransaction uses the client's first redirect URI and only
@@ -52,6 +54,10 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 	if err != nil {
 		return nil, fmt.Errorf("authorization transaction: generate state: %w", err)
 	}
+	dpopKey, err := GenerateDPoPKey()
+	if err != nil {
+		return nil, fmt.Errorf("authorization transaction: generate DPoP key: %w", err)
+	}
 	return &AuthorizationTransaction{
 		AuthorizationContext: *authorization,
 		ClientID:             client.ClientID,
@@ -60,7 +66,12 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 		PKCE:                 pkce,
 		State:                state,
 		ExpiresAt:            time.Now().Add(pendingTransactionLifetime),
+		dpopKey:              dpopKey,
 	}, nil
+}
+
+func (t *AuthorizationTransaction) DPoPKey() *ecdsa.PrivateKey {
+	return t.dpopKey
 }
 
 // IsExpired returns true from the deadline onward.

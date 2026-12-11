@@ -1,6 +1,9 @@
 package model
 
 import (
+	"bytes"
+	"crypto/elliptic"
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
@@ -65,6 +68,38 @@ func TestNewAuthorizationTransaction(t *testing.T) {
 	}
 	if next.State == got.State || next.PKCE.Verifier == got.PKCE.Verifier || next.PKCE.Challenge == got.PKCE.Challenge {
 		t.Error("a new transaction reused state or PKCE values")
+	}
+
+	firstKey, nextKey := got.DPoPKey(), next.DPoPKey()
+	if firstKey == nil || nextKey == nil {
+		t.Fatal("each transaction must have a DPoP key")
+	}
+	if firstKey.Curve != elliptic.P256() || nextKey.Curve != elliptic.P256() {
+		t.Fatal("transaction DPoP keys must use P-256")
+	}
+	if firstKey.Equal(nextKey) {
+		t.Error("a new transaction reused the DPoP key")
+	}
+	if retained := got.DPoPKey(); retained == nil || !retained.Equal(firstKey) {
+		t.Error("the transaction did not retain its DPoP key")
+	}
+}
+
+func TestAuthorizationTransactionJSONOmitsDPoPKey(t *testing.T) {
+	key, err := GenerateDPoPKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withKey, err := json.Marshal(&AuthorizationTransaction{dpopKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	withoutKey, err := json.Marshal(&AuthorizationTransaction{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(withKey, withoutKey) {
+		t.Error("the DPoP key changed the transaction's JSON representation")
 	}
 }
 
