@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+
+	"github.com/apogeekit/airlock/commons"
 )
 
 const atprotoScope = "atproto"
@@ -63,7 +65,7 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 		RedirectURIs:                []string{baseURL + "/oauth/callback"},
 		Scope:                       config.Scope,
 		TokenEndpointAuthMethod:     "private_key_jwt",
-		TokenEndpointAuthSigningAlg: "ES256",
+		TokenEndpointAuthSigningAlg: commons.OAuthSigningAlgorithm,
 		DPoPBoundAccessTokens:       true,
 		JWKS:                        JWKS{Keys: []JWK{*jwk}},
 	}, nil

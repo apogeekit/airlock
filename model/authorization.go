@@ -7,6 +7,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/apogeekit/airlock/commons"
 )
 
 type AuthorizationContext struct {
@@ -58,7 +61,7 @@ func (m AuthorizationServerMetadata) validate() error {
 		{"token_endpoint", m.TokenEndpoint},
 		{"pushed_authorization_request_endpoint", m.PushedAuthorizationRequestEndpoint},
 	} {
-		if _, err := parseAuthorizationServerURL(endpoint.url); err != nil {
+		if _, err := parseOAuthHTTPSURL(endpoint.url); err != nil {
 			return fmt.Errorf("invalid %s: %w", endpoint.field, err)
 		}
 	}
@@ -73,8 +76,8 @@ func (m AuthorizationServerMetadata) validate() error {
 		{"grant_types_supported", m.GrantTypesSupported, []string{"authorization_code", "refresh_token"}},
 		{"code_challenge_methods_supported", m.CodeChallengeMethodsSupported, []string{"S256"}},
 		{"token_endpoint_auth_methods_supported", m.TokenEndpointAuthMethodsSupported, []string{"none", "private_key_jwt"}},
-		{"token_endpoint_auth_signing_alg_values_supported", m.TokenEndpointAuthSigningAlgValuesSupported, []string{"ES256"}},
-		{"dpop_signing_alg_values_supported", m.DPoPSigningAlgValuesSupported, []string{"ES256"}},
+		{"token_endpoint_auth_signing_alg_values_supported", m.TokenEndpointAuthSigningAlgValuesSupported, []string{commons.OAuthSigningAlgorithm}},
+		{"dpop_signing_alg_values_supported", m.DPoPSigningAlgValuesSupported, []string{commons.OAuthSigningAlgorithm}},
 	} {
 		for _, required := range capability.required {
 			if !slices.Contains(capability.values, required) {
@@ -105,7 +108,7 @@ func (m AuthorizationServerMetadata) validate() error {
 // ValidateAuthorizationServerOrigin checks the HTTPS origin used as an AT
 // Protocol OAuth issuer.
 func ValidateAuthorizationServerOrigin(raw string) error {
-	origin, err := parseAuthorizationServerURL(raw)
+	origin, err := parseOAuthHTTPSURL(raw)
 	if err != nil {
 		return err
 	}
@@ -118,7 +121,7 @@ func ValidateAuthorizationServerOrigin(raw string) error {
 	return nil
 }
 
-func parseAuthorizationServerURL(raw string) (*url.URL, error) {
+func parseOAuthHTTPSURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, err
@@ -129,7 +132,7 @@ func parseAuthorizationServerURL(raw string) (*url.URL, error) {
 	if u.User != nil || strings.Contains(raw, "#") {
 		return nil, fmt.Errorf("must not contain user information or a fragment")
 	}
-	if strings.ContainsAny(raw, " \\") || strings.HasSuffix(u.Host, ":") {
+	if !utf8.ValidString(raw) || strings.ContainsAny(raw, " \\") || strings.HasSuffix(u.Host, ":") {
 		return nil, fmt.Errorf("must be a valid HTTPS URL")
 	}
 	if port := u.Port(); port != "" {

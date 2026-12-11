@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+
+	"github.com/apogeekit/airlock/commons"
 )
 
 const kty = "EC"
@@ -107,8 +109,8 @@ func marshalJWTObject(value any) ([]byte, map[string]json.RawMessage, error) {
 
 func validateES256Header(fields map[string]json.RawMessage) error {
 	var alg string
-	if err := json.Unmarshal(fields["alg"], &alg); err != nil || alg != "ES256" {
-		return errors.New(`must declare "alg": "ES256"`)
+	if err := json.Unmarshal(fields["alg"], &alg); err != nil || alg != commons.OAuthSigningAlgorithm {
+		return fmt.Errorf(`must declare "alg": %q`, commons.OAuthSigningAlgorithm)
 	}
 	for _, name := range []string{"b64", "crit"} {
 		if _, present := fields[name]; present {
@@ -123,7 +125,7 @@ func validateES256Key(key *ecdsa.PrivateKey) error {
 	case key == nil:
 		return errors.New("private key is required")
 	case key.Curve != elliptic.P256():
-		return errors.New("ES256 requires a P-256 private key")
+		return errors.New(commons.OAuthSigningAlgorithm + " requires a P-256 private key")
 	case key.D == nil || key.X == nil || key.Y == nil:
 		return errors.New("incomplete P-256 private key")
 	}

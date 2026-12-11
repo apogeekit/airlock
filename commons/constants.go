@@ -24,3 +24,5 @@ const (
 	handleTXTNamePrefix = "_atproto."
 	maxDNSNameLength    = 253
 )
+
+const OAuthSigningAlgorithm = "ES256"
