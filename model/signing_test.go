@@ -6,8 +6,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
+	"math/big"
+	"strings"
 	"testing"
 )
 
@@ -144,5 +148,135 @@ func TestPublicJWKLeadingZeroCoordinates(t *testing.T) {
 	}
 	if !foundX || !foundY {
 		t.Fatal("did not find leading-zero coordinates")
+	}
+}
+
+func TestSignJWT(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	header := struct {
+		Algorithm string `json:"alg"`
+		Type      string `json:"typ"`
+	}{"ES256", "JWT"}
+	payload := map[string]any{"sub": "alice", "iat": 1730000000}
+
+	token, err := SignJWT(key, header, payload)
+	if err != nil {
+		t.Fatalf("SignJWT: %v", err)
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("JWT has %d components, want 3", len(parts))
+	}
+	for i, want := range []string{`{"alg":"ES256","typ":"JWT"}`, `{"iat":1730000000,"sub":"alice"}`} {
+		got, err := base64.RawURLEncoding.DecodeString(parts[i])
+		if err != nil {
+			t.Fatalf("decode component %d: %v", i, err)
+		}
+		if string(got) != want {
+			t.Errorf("component %d = %s, want %s", i, got, want)
+		}
+	}
+
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil {
+		t.Fatalf("decode signature: %v", err)
+	}
+	if len(signature) != 64 {
+		t.Fatalf("signature has %d bytes, want 64", len(signature))
+	}
+	r := new(big.Int).SetBytes(signature[:32])
+	s := new(big.Int).SetBytes(signature[32:])
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if !ecdsa.Verify(&key.PublicKey, digest[:], r, s) {
+		t.Error("signature does not verify")
+	}
+
+	changed := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":1730000000,"sub":"bob"}`))
+	tampered := sha256.Sum256([]byte(parts[0] + "." + changed))
+	if ecdsa.Verify(&key.PublicKey, tampered[:], r, s) {
+		t.Error("signature verifies after changing the payload")
+	}
+}
+
+func TestEncodeES256SignaturePadsScalars(t *testing.T) {
+	got, err := base64.RawURLEncoding.DecodeString(encodeES256Signature(big.NewInt(0xabcd), big.NewInt(0x1234)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [64]byte{30: 0xab, 31: 0xcd, 62: 0x12, 63: 0x34}
+	if !bytes.Equal(got, want[:]) {
+		t.Errorf("signature = %x, want %x", got, want)
+	}
+}
+
+func TestSignJWTInvalidKey(t *testing.T) {
+	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), append(make([]byte, 31), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	curve := elliptic.P256()
+	for _, tt := range []struct {
+		name string
+		key  *ecdsa.PrivateKey
+	}{
+		{"nil", nil},
+		{"no curve", &ecdsa.PrivateKey{}},
+		{"unsupported curve", p384},
+		{"missing scalar", &ecdsa.PrivateKey{PublicKey: key.PublicKey}},
+		{"missing coordinates", &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: curve}, D: key.D}},
+		{"zero scalar", &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: new(big.Int)}},
+		{"out of range scalar", &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: curve.Params().N}},
+		{"off curve point", &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: curve, X: big.NewInt(1), Y: big.NewInt(1)}, D: key.D}},
+		{"mismatched public key", &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: big.NewInt(2)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := SignJWT(tt.key, map[string]string{"alg": "ES256"}, map[string]string{"sub": "alice"}); err == nil || got != "" {
+				t.Fatalf("SignJWT = (%q, %v), want empty token and an error", got, err)
+			}
+		})
+	}
+}
+
+func TestSignJWTInvalidHeader(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name   string
+		header any
+	}{
+		{"null", nil},
+		{"not an object", []string{"ES256"}},
+		{"missing alg", map[string]string{"typ": "JWT"}},
+		{"wrong field case", map[string]string{"ALG": "ES256"}},
+		{"wrong value case", map[string]string{"alg": "es256"}},
+		{"unsupported alg", map[string]string{"alg": "none"}},
+		{"non-string alg", map[string]int{"alg": 256}},
+		{"duplicate alg", json.RawMessage(`{"alg":"none","alg":"ES256"}`)},
+		{"cannot marshal", map[string]any{"alg": "ES256", "bad": make(chan int)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := SignJWT(key, tt.header, map[string]string{"sub": "alice"}); err == nil || got != "" {
+				t.Fatalf("SignJWT = (%q, %v), want empty token and an error", got, err)
+			}
+		})
+	}
+}
+
+func TestSignJWTInvalidPayload(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := SignJWT(key, map[string]string{"alg": "ES256"}, make(chan int)); err == nil || got != "" {
+		t.Fatalf("SignJWT = (%q, %v), want empty token and an error", got, err)
 	}
 }
