@@ -144,6 +144,56 @@ func TestNewClientMetadata(t *testing.T) {
 	})
 }
 
+func TestNewClientMetadataBaseURL(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("path prefix", func(t *testing.T) {
+		metadata, err := NewClientMetadata(keyBytes, ClientConfig{
+			BaseURL: "https://backend.example/app%3Fname/",
+			Scope:   "atproto",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "https://backend.example/app%3Fname/oauth/client-metadata.json"; metadata.ClientID != want {
+			t.Errorf("client ID = %q, want %q", metadata.ClientID, want)
+		}
+		if want := []string{"https://backend.example/app%3Fname/oauth/callback"}; !slices.Equal(metadata.RedirectURIs, want) {
+			t.Errorf("redirect URIs = %v, want %v", metadata.RedirectURIs, want)
+		}
+	})
+
+	for _, tt := range []struct {
+		name    string
+		baseURL string
+	}{
+		{"missing", ""},
+		{"relative", "/app"},
+		{"missing hostname", "https:///app"},
+		{"HTTP", "http://backend.example"},
+		{"explicit port", "https://backend.example:8443"},
+		{"user information", "https://user@backend.example"},
+		{"fragment", "https://backend.example/app#"},
+		{"query", "https://backend.example/app?tenant=demo"},
+		{"empty query", "https://backend.example/app?"},
+		{"dot segment", "https://backend.example/%2e%2e"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewClientMetadata(keyBytes, ClientConfig{BaseURL: tt.baseURL, Scope: "atproto"})
+			if got != nil || err == nil || !strings.Contains(err.Error(), "base URL") {
+				t.Fatalf("NewClientMetadata = (%+v, %v), want nil metadata and a base URL error", got, err)
+			}
+		})
+	}
+}
+
 func TestNewClientMetadataScope(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

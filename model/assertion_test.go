@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-func TestGenerateClientAssertionWireFormat(t *testing.T) {
+func TestSignClientAssertionWireFormat(t *testing.T) {
 	key, err := getSigningKey()
 	if err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func TestGenerateClientAssertionWireFormat(t *testing.T) {
 
 	var previousID string
 	for range 2 {
-		token, err := GenerateClientAssertion(key, metadata.ClientID, issuer, now)
+		token, err := SignClientAssertion(key, metadata.ClientID, issuer, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestGenerateClientAssertionWireFormat(t *testing.T) {
 	}
 }
 
-func TestGenerateClientAssertionInvalidInput(t *testing.T) {
+func TestSignClientAssertionInvalidInput(t *testing.T) {
 	key, err := getSigningKey()
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestGenerateClientAssertionInvalidInput(t *testing.T) {
 		"https://client.example/dir/%2e%2e/metadata.json",
 	} {
 		t.Run("client ID "+invalid, func(t *testing.T) {
-			if token, err := GenerateClientAssertion(key, invalid, issuer, now); token != "" || err == nil || !strings.Contains(err.Error(), "client ID") {
+			if token, err := SignClientAssertion(key, invalid, issuer, now); token != "" || err == nil || !strings.Contains(err.Error(), "client ID") {
 				t.Fatalf("got token of length %d and error %v, want empty token and client ID error", len(token), err)
 			}
 		})
@@ -110,7 +110,7 @@ func TestGenerateClientAssertionInvalidInput(t *testing.T) {
 		issuer + "/", issuer + "/token", issuer + "?", issuer + ":443",
 	} {
 		t.Run("issuer "+invalid, func(t *testing.T) {
-			if token, err := GenerateClientAssertion(key, clientID, invalid, now); token != "" || err == nil || !strings.Contains(err.Error(), "issuer") {
+			if token, err := SignClientAssertion(key, clientID, invalid, now); token != "" || err == nil || !strings.Contains(err.Error(), "issuer") {
 				t.Fatalf("got token of length %d and error %v, want empty token and issuer error", len(token), err)
 			}
 		})
@@ -132,7 +132,7 @@ func TestGenerateClientAssertionInvalidInput(t *testing.T) {
 		{"mismatched public key", &ecdsa.PrivateKey{PublicKey: key.PublicKey, D: new(big.Int).Sub(elliptic.P256().Params().N, key.D)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if token, err := GenerateClientAssertion(tt.key, clientID, issuer, now); token != "" || err == nil {
+			if token, err := SignClientAssertion(tt.key, clientID, issuer, now); token != "" || err == nil {
 				t.Fatalf("got token of length %d and error %v, want empty token and key error", len(token), err)
 			}
 		})

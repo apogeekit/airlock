@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -40,7 +41,7 @@ type JWK struct {
 
 // ClientConfig supplies the application-specific fields for client metadata.
 type ClientConfig struct {
-	BaseURL    string
+	BaseURL    string // Absolute HTTPS URL prefix with no port, user info, query, or fragment.
 	ClientName string
 	Scope      string // Space-separated OAuth scopes, including "atproto".
 }
@@ -50,14 +51,21 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 	if err := validateClientScope(config.Scope); err != nil {
 		return nil, fmt.Errorf("client metadata: %w", err)
 	}
+	if strings.Contains(config.BaseURL, "?") {
+		return nil, errors.New("client metadata: base URL must not contain a query")
+	}
+	baseURL := strings.TrimRight(config.BaseURL, "/")
+	clientID := baseURL + "/oauth/client-metadata.json"
+	if err := validateConfidentialClientID(clientID); err != nil {
+		return nil, fmt.Errorf("client metadata: invalid base URL: %w", err)
+	}
+
 	jwk, err := PublicJWK(publicKeySEC1)
 	if err != nil {
 		return nil, fmt.Errorf("client metadata: %w", err)
 	}
-
-	baseURL := strings.TrimRight(config.BaseURL, "/")
 	return &ClientMetadata{
-		ClientID:                    baseURL + "/oauth/client-metadata.json",
+		ClientID:                    clientID,
 		ClientName:                  config.ClientName,
 		ApplicationType:             "web",
 		GrantTypes:                  []string{"authorization_code", "refresh_token"},
@@ -69,6 +77,27 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 		DPoPBoundAccessTokens:       true,
 		JWKS:                        JWKS{Keys: []JWK{*jwk}},
 	}, nil
+}
+
+func validateConfidentialClientID(raw string) error {
+	u, err := parseOAuthHTTPSURL(raw)
+	if err != nil {
+		return err
+	}
+	if u.Port() != "" {
+		return errors.New("must not include a port")
+	}
+	path := u.EscapedPath()
+	if path == "" || path == "/" {
+		return errors.New("must have a non-root metadata document path")
+	}
+	for segment := range strings.SplitSeq(path, "/") {
+		decoded, _ := url.PathUnescape(segment) // EscapedPath returns valid escapes.
+		if decoded == "." || decoded == ".." {
+			return errors.New("must not contain dot path segments")
+		}
+	}
+	return nil
 }
 
 func validateClientScope(scope string) error {

@@ -4,8 +4,6 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/apogeekit/airlock/commons"
@@ -29,8 +27,8 @@ type ClientAssertionClaims struct {
 	JWTID     string `json:"jti"`
 }
 
-// GenerateClientAssertion signs a private_key_jwt with the authorization server's origin as its audience.
-func GenerateClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now time.Time) (string, error) {
+// SignClientAssertion signs a private_key_jwt with the authorization server's origin as its audience.
+func SignClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now time.Time) (string, error) {
 	if err := validateConfidentialClientID(clientID); err != nil {
 		return "", fmt.Errorf("client assertion: invalid client ID: %w", err)
 	}
@@ -68,25 +66,4 @@ func GenerateClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now
 		return "", fmt.Errorf("client assertion: %w", err)
 	}
 	return assertion, nil
-}
-
-func validateConfidentialClientID(raw string) error {
-	u, err := parseOAuthHTTPSURL(raw)
-	if err != nil {
-		return err
-	}
-	if u.Port() != "" {
-		return errors.New("must not include a port")
-	}
-	path := u.EscapedPath()
-	if path == "" || path == "/" {
-		return errors.New("must have a non-root metadata document path")
-	}
-	for segment := range strings.SplitSeq(path, "/") {
-		decoded, _ := url.PathUnescape(segment) // EscapedPath returns valid escapes.
-		if decoded == "." || decoded == ".." {
-			return errors.New("must not contain dot path segments")
-		}
-	}
-	return nil
 }
