@@ -160,7 +160,12 @@ func TestSignJWT(t *testing.T) {
 		Algorithm string `json:"alg"`
 		Type      string `json:"typ"`
 	}{"ES256", "JWT"}
-	payload := map[string]any{"sub": "alice", "iat": 1730000000}
+	payload := map[string]any{
+		"sub": "alice",
+		"iat": 1730000000,
+		"act": map[string]string{"sub": "service"},
+	}
+	const wantPayload = `{"act":{"sub":"service"},"iat":1730000000,"sub":"alice"}`
 
 	token, err := SignJWT(key, header, payload)
 	if err != nil {
@@ -170,7 +175,7 @@ func TestSignJWT(t *testing.T) {
 	if len(parts) != 3 {
 		t.Fatalf("JWT has %d components, want 3", len(parts))
 	}
-	for i, want := range []string{`{"alg":"ES256","typ":"JWT"}`, `{"iat":1730000000,"sub":"alice"}`} {
+	for i, want := range []string{`{"alg":"ES256","typ":"JWT"}`, wantPayload} {
 		got, err := base64.RawURLEncoding.DecodeString(parts[i])
 		if err != nil {
 			t.Fatalf("decode component %d: %v", i, err)
@@ -194,7 +199,7 @@ func TestSignJWT(t *testing.T) {
 		t.Error("signature does not verify")
 	}
 
-	changed := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":1730000000,"sub":"bob"}`))
+	changed := base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(wantPayload, `"sub":"alice"`, `"sub":"bob"`, 1)))
 	tampered := sha256.Sum256([]byte(parts[0] + "." + changed))
 	if ecdsa.Verify(&key.PublicKey, tampered[:], r, s) {
 		t.Error("signature verifies after changing the payload")
@@ -261,6 +266,10 @@ func TestSignJWTInvalidHeader(t *testing.T) {
 		{"unsupported alg", map[string]string{"alg": "none"}},
 		{"non-string alg", map[string]int{"alg": 256}},
 		{"duplicate alg", json.RawMessage(`{"alg":"none","alg":"ES256"}`)},
+		{"b64 false", map[string]any{"alg": "ES256", "b64": false}},
+		{"b64 true", map[string]any{"alg": "ES256", "b64": true}},
+		{"critical extension", json.RawMessage(`{"alg":"ES256","crit":["example"],"example":true}`)},
+		{"empty crit", map[string]any{"alg": "ES256", "crit": []string{}}},
 		{"cannot marshal", map[string]any{"alg": "ES256", "bad": make(chan int)}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -276,7 +285,25 @@ func TestSignJWTInvalidPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := SignJWT(key, map[string]string{"alg": "ES256"}, make(chan int)); err == nil || got != "" {
-		t.Fatalf("SignJWT = (%q, %v), want empty token and an error", got, err)
+	header := map[string]string{"alg": "ES256"}
+	for _, tt := range []struct {
+		name    string
+		payload any
+	}{
+		{"null", nil},
+		{"nil map", map[string]any(nil)},
+		{"string", "alice"},
+		{"array", []string{"alice"}},
+		{"number", 42},
+		{"boolean", true},
+		{"duplicate claim", json.RawMessage(`{"sub":"alice","sub":"bob"}`)},
+		{"escaped duplicate claim", json.RawMessage(`{"sub":"alice","s\u0075b":"bob"}`)},
+		{"cannot marshal", make(chan int)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, err := SignJWT(key, header, tt.payload); err == nil || got != "" {
+				t.Fatalf("SignJWT = (%q, %v), want empty token and an error", got, err)
+			}
+		})
 	}
 }

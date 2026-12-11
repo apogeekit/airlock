@@ -50,19 +50,18 @@ func PublicJWK(publicKeySEC1 []byte) (*JWK, error) {
 	return jwk, nil
 }
 
-// SignJWT signs a compact JWT with a P-256 private key. The header must
-// marshal to a JSON object with an "alg" value of "ES256".
+// SignJWT signs a compact JWT with a P-256 private key.
 func SignJWT(key *ecdsa.PrivateKey, header, payload any) (string, error) {
-	headerJSON, err := json.Marshal(header)
+	headerJSON, headerFields, err := marshalJWTObject(header)
 	if err != nil {
-		return "", fmt.Errorf("sign JWT: marshal header: %w", err)
+		return "", fmt.Errorf("sign JWT: header: %w", err)
 	}
-	if err := validateES256Header(headerJSON); err != nil {
-		return "", fmt.Errorf("sign JWT: %w", err)
+	if err := validateES256Header(headerFields); err != nil {
+		return "", fmt.Errorf("sign JWT: header: %w", err)
 	}
-	payloadJSON, err := json.Marshal(payload)
+	payloadJSON, _, err := marshalJWTObject(payload)
 	if err != nil {
-		return "", fmt.Errorf("sign JWT: marshal payload: %w", err)
+		return "", fmt.Errorf("sign JWT: payload: %w", err)
 	}
 	if err := validateES256Key(key); err != nil {
 		return "", fmt.Errorf("sign JWT: %w", err)
@@ -78,31 +77,43 @@ func SignJWT(key *ecdsa.PrivateKey, header, payload any) (string, error) {
 	return signingInput + "." + encodeES256Signature(r, s), nil
 }
 
-func validateES256Header(headerJSON []byte) error {
-	decoder := json.NewDecoder(bytes.NewReader(headerJSON))
+func marshalJWTObject(value any) ([]byte, map[string]json.RawMessage, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return errors.New("header must be a JSON object")
+		return nil, nil, errors.New("must be a JSON object")
 	}
 	fields := make(map[string]json.RawMessage)
 	for decoder.More() {
 		token, err := decoder.Token()
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		name := token.(string)
 		if _, exists := fields[name]; exists {
-			return fmt.Errorf("duplicate header parameter %q", name)
+			return nil, nil, fmt.Errorf("duplicate JSON member %q", name)
 		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return err
+		var field json.RawMessage
+		if err := decoder.Decode(&field); err != nil {
+			return nil, nil, err
 		}
-		fields[name] = value
+		fields[name] = field
 	}
+	return data, fields, nil
+}
 
+func validateES256Header(fields map[string]json.RawMessage) error {
 	var alg string
 	if err := json.Unmarshal(fields["alg"], &alg); err != nil || alg != "ES256" {
-		return errors.New(`header must declare "alg": "ES256"`)
+		return errors.New(`must declare "alg": "ES256"`)
+	}
+	for _, name := range []string{"b64", "crit"} {
+		if _, present := fields[name]; present {
+			return fmt.Errorf("unsupported parameter %q", name)
+		}
 	}
 	return nil
 }
