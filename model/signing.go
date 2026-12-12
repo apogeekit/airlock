@@ -52,6 +52,18 @@ func PublicJWK(publicKeySEC1 []byte) (*JWK, error) {
 	return jwk, nil
 }
 
+func signingKeyJWK(key *ecdsa.PrivateKey) (*JWK, error) {
+	// PublicKey.Bytes requires non-nil coordinates. SignJWT validates the private key.
+	if key == nil || key.X == nil || key.Y == nil {
+		return nil, errors.New("signing key with a public point is required")
+	}
+	publicKey, err := key.PublicKey.Bytes()
+	if err != nil {
+		return nil, fmt.Errorf("encode signing public key: %w", err)
+	}
+	return PublicJWK(publicKey)
+}
+
 // SignJWT signs a compact JWT with a P-256 private key.
 func SignJWT(key *ecdsa.PrivateKey, header, payload any) (string, error) {
 	headerJSON, headerFields, err := marshalJWTObject(header)

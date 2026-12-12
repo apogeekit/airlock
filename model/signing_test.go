@@ -206,6 +206,37 @@ func TestSignJWT(t *testing.T) {
 	}
 }
 
+func verifyES256JWT(t *testing.T, token string, key *ecdsa.PublicKey) (header, claims map[string]any) {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("JWT has %d components, want 3", len(parts))
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(signature) != 64 {
+		t.Fatalf("expected a 64-byte ES256 signature, got length %d and error %v", len(signature), err)
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
+	if !ecdsa.Verify(key, digest[:], r, s) {
+		t.Fatal("JWT signature does not verify")
+	}
+	return decodeJWTObject(t, parts[0]), decodeJWTObject(t, parts[1])
+}
+
+func decodeJWTObject(t *testing.T, encoded string) map[string]any {
+	t.Helper()
+	data, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(data, &object); err != nil {
+		t.Fatal(err)
+	}
+	return object
+}
+
 func TestEncodeES256SignaturePadsScalars(t *testing.T) {
 	got, err := base64.RawURLEncoding.DecodeString(encodeES256Signature(big.NewInt(0xabcd), big.NewInt(0x1234)))
 	if err != nil {

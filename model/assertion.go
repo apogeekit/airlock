@@ -2,7 +2,6 @@ package model
 
 import (
 	"crypto/ecdsa"
-	"errors"
 	"fmt"
 	"time"
 
@@ -35,15 +34,7 @@ func SignClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now tim
 	if err := ValidateAuthorizationServerOrigin(issuer); err != nil {
 		return "", fmt.Errorf("client assertion: invalid issuer: %w", err)
 	}
-	// PublicKey.Bytes requires non-nil coordinates. SignJWT validates the private key.
-	if key == nil || key.X == nil || key.Y == nil {
-		return "", errors.New("client assertion: signing key with a public point is required")
-	}
-	publicKey, err := key.PublicKey.Bytes()
-	if err != nil {
-		return "", fmt.Errorf("client assertion: encode signing public key: %w", err)
-	}
-	jwk, err := PublicJWK(publicKey)
+	jwk, err := signingKeyJWK(key)
 	if err != nil {
 		return "", fmt.Errorf("client assertion: %w", err)
 	}

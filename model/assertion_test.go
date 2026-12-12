@@ -4,9 +4,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/json"
 	"maps"
 	"math/big"
 	"strings"
@@ -47,15 +44,10 @@ func TestSignClientAssertionWireFormat(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		parts := strings.Split(token, ".")
-		if len(parts) != 3 {
-			t.Fatalf("JWT has %d components, want 3", len(parts))
-		}
-		header := decodeClientAssertionObject(t, parts[0])
+		header, claims := verifyES256JWT(t, token, &key.PublicKey)
 		if !maps.Equal(header, wantHeader) {
 			t.Errorf("header = %v, want %v", header, wantHeader)
 		}
-		claims := decodeClientAssertionObject(t, parts[1])
 		id, ok := claims["jti"].(string)
 		if !ok || id == "" || id == previousID {
 			t.Error("expected a fresh non-empty JWT ID on each call")
@@ -64,16 +56,6 @@ func TestSignClientAssertionWireFormat(t *testing.T) {
 		delete(claims, "jti")
 		if !maps.Equal(claims, wantClaims) {
 			t.Errorf("claims = %v, want %v", claims, wantClaims)
-		}
-
-		signature, err := base64.RawURLEncoding.DecodeString(parts[2])
-		if err != nil || len(signature) != 64 {
-			t.Fatalf("expected a 64-byte ES256 signature, got length %d and error %v", len(signature), err)
-		}
-		digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-		r, s := new(big.Int).SetBytes(signature[:32]), new(big.Int).SetBytes(signature[32:])
-		if !ecdsa.Verify(&key.PublicKey, digest[:], r, s) {
-			t.Error("client assertion signature does not verify")
 		}
 	}
 }
@@ -137,17 +119,4 @@ func TestSignClientAssertionInvalidInput(t *testing.T) {
 			}
 		})
 	}
-}
-
-func decodeClientAssertionObject(t *testing.T, encoded string) map[string]any {
-	t.Helper()
-	data, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var object map[string]any
-	if err := json.Unmarshal(data, &object); err != nil {
-		t.Fatal(err)
-	}
-	return object
 }

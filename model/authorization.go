@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/apogeekit/airlock/commons"
@@ -122,6 +123,19 @@ func ValidateAuthorizationServerOrigin(raw string) error {
 }
 
 func parseOAuthHTTPSURL(raw string) (*url.URL, error) {
+	if strings.Contains(raw, "#") {
+		return nil, fmt.Errorf("must not contain a fragment")
+	}
+	return parseHTTPSURL(raw)
+}
+
+func parseHTTPSURL(raw string) (*url.URL, error) {
+	// net/url checks for control characters only before the fragment.
+	if !utf8.ValidString(raw) || strings.ContainsFunc(raw, func(r rune) bool {
+		return r <= unicode.MaxASCII && (unicode.IsControl(r) || unicode.IsSpace(r) || r == '\\')
+	}) {
+		return nil, fmt.Errorf("must be a valid HTTPS URL")
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, err
@@ -129,11 +143,11 @@ func parseOAuthHTTPSURL(raw string) (*url.URL, error) {
 	if u.Scheme != "https" || u.Hostname() == "" {
 		return nil, fmt.Errorf("must be an absolute HTTPS URL with a hostname")
 	}
-	if u.User != nil || strings.Contains(raw, "#") {
-		return nil, fmt.Errorf("must not contain user information or a fragment")
+	if u.User != nil {
+		return nil, fmt.Errorf("must not contain user information")
 	}
-	if !utf8.ValidString(raw) || strings.ContainsAny(raw, " \\") || strings.HasSuffix(u.Host, ":") {
-		return nil, fmt.Errorf("must be a valid HTTPS URL")
+	if strings.HasSuffix(u.Host, ":") {
+		return nil, fmt.Errorf("must not specify an empty port")
 	}
 	if port := u.Port(); port != "" {
 		if number, err := strconv.ParseUint(port, 10, 16); err != nil || number == 0 {
