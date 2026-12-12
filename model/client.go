@@ -100,16 +100,20 @@ func validateConfidentialClientID(raw string) error {
 	return nil
 }
 
+// An OAuth scope-token is one or more NQCHARs (RFC 6749 §3.3).
+func isScopeToken(token string) bool {
+	return token != "" && !strings.ContainsFunc(token, func(r rune) bool {
+		return !isVisibleASCII(r) || r == '"' || r == '\\'
+	})
+}
+
 func validateClientScope(scope string) error {
 	if scope == "" {
 		return fmt.Errorf("scope is required")
 	}
 	tokens := strings.Split(scope, " ")
 	for _, token := range tokens {
-		// https://www.rfc-editor.org/rfc/rfc6749#section-3.3
-		if token == "" || strings.ContainsFunc(token, func(r rune) bool {
-			return !isVisibleASCII(r) || r == '"' || r == '\\'
-		}) {
+		if !isScopeToken(token) {
 			return fmt.Errorf("invalid scope token %q", token)
 		}
 	}

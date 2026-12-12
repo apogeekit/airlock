@@ -83,23 +83,41 @@ func TestNewAuthorizationTransaction(t *testing.T) {
 	if retained := got.DPoPKey(); retained == nil || !retained.Equal(firstKey) {
 		t.Error("the transaction did not retain its DPoP key")
 	}
+
+	if got.DPoPNonces() == nil || next.DPoPNonces() == nil {
+		t.Fatal("each transaction must have a DPoP nonce store")
+	}
+	target := authorization.AuthorizationServer.TokenEndpoint
+	if err := got.DPoPNonces().Set(target, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if nonce, err := got.DPoPNonces().Get(target); err != nil || nonce != "first" {
+		t.Errorf("first transaction nonce = (%q, %v), want retained nonce", nonce, err)
+	}
+	if nonce, err := next.DPoPNonces().Get(target); err != nil || nonce != "" {
+		t.Errorf("new transaction nonce = (%q, %v), want empty nonce", nonce, err)
+	}
 }
 
-func TestAuthorizationTransactionJSONOmitsDPoPKey(t *testing.T) {
+func TestAuthorizationTransactionJSONOmitsDPoPState(t *testing.T) {
 	key, err := GenerateDPoPKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	withKey, err := json.Marshal(&AuthorizationTransaction{dpopKey: key})
+	var nonces DPoPNonceStore
+	if err := nonces.Set("https://auth.example/token", "private-nonce"); err != nil {
+		t.Fatal(err)
+	}
+	withDPoP, err := json.Marshal(&AuthorizationTransaction{dpopKey: key, dpopNonces: &nonces})
 	if err != nil {
 		t.Fatal(err)
 	}
-	withoutKey, err := json.Marshal(&AuthorizationTransaction{})
+	withoutDPoP, err := json.Marshal(&AuthorizationTransaction{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(withKey, withoutKey) {
-		t.Error("the DPoP key changed the transaction's JSON representation")
+	if !bytes.Equal(withDPoP, withoutDPoP) {
+		t.Error("DPoP state changed the transaction's JSON representation")
 	}
 }
 

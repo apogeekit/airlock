@@ -21,7 +21,9 @@ type AuthorizationTransaction struct {
 	State                string
 	ExpiresAt            time.Time
 
-	dpopKey *ecdsa.PrivateKey // Unexported to keep it out of ordinary JSON.
+	// Keep session-specific DPoP state out of ordinary JSON.
+	dpopKey    *ecdsa.PrivateKey
+	dpopNonces *DPoPNonceStore
 }
 
 // NewAuthorizationTransaction uses the client's first redirect URI and only
@@ -67,11 +69,17 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 		State:                state,
 		ExpiresAt:            time.Now().Add(pendingTransactionLifetime),
 		dpopKey:              dpopKey,
+		dpopNonces:           &DPoPNonceStore{},
 	}, nil
 }
 
 func (t *AuthorizationTransaction) DPoPKey() *ecdsa.PrivateKey {
 	return t.dpopKey
+}
+
+// DPoPNonces returns the nonce store associated with this transaction's DPoP key.
+func (t *AuthorizationTransaction) DPoPNonces() *DPoPNonceStore {
+	return t.dpopNonces
 }
 
 // IsExpired returns true from the deadline onward.
