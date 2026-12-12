@@ -73,9 +73,9 @@ func (m AuthorizationServerMetadata) validate() error {
 		required []string
 	}{
 		{"scopes_supported", m.ScopesSupported, []string{atprotoScope}},
-		{"response_types_supported", m.ResponseTypesSupported, []string{"code"}},
+		{"response_types_supported", m.ResponseTypesSupported, []string{commons.OAuthResponseType}},
 		{"grant_types_supported", m.GrantTypesSupported, []string{"authorization_code", "refresh_token"}},
-		{"code_challenge_methods_supported", m.CodeChallengeMethodsSupported, []string{"S256"}},
+		{"code_challenge_methods_supported", m.CodeChallengeMethodsSupported, []string{commons.PKCEChallengeMethod}},
 		{"token_endpoint_auth_methods_supported", m.TokenEndpointAuthMethodsSupported, []string{"none", "private_key_jwt"}},
 		{"token_endpoint_auth_signing_alg_values_supported", m.TokenEndpointAuthSigningAlgValuesSupported, []string{commons.OAuthSigningAlgorithm}},
 		{"dpop_signing_alg_values_supported", m.DPoPSigningAlgValuesSupported, []string{commons.OAuthSigningAlgorithm}},

@@ -69,7 +69,7 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 		ClientName:                  config.ClientName,
 		ApplicationType:             "web",
 		GrantTypes:                  []string{"authorization_code", "refresh_token"},
-		ResponseTypes:               []string{"code"},
+		ResponseTypes:               []string{commons.OAuthResponseType},
 		RedirectURIs:                []string{baseURL + "/oauth/callback"},
 		Scope:                       config.Scope,
 		TokenEndpointAuthMethod:     "private_key_jwt",

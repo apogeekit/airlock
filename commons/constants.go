@@ -2,14 +2,13 @@
 // endpoint helpers.
 package commons
 
-// Identifiers used for handle and PDS claims in DID documents.
 const (
+	// DID document identifiers.
 	ATURIPrefix        = "at://"
 	PDSServiceFragment = "atproto_pds"
 	PDSServiceType     = "AtprotoPersonalDataServer"
-)
 
-const (
+	// Discovery endpoints.
 	didPrefix           = "did:"
 	wellKnownPathPrefix = "/.well-known/"
 	didWebDocumentPath  = wellKnownPathPrefix + "did.json"
@@ -18,11 +17,13 @@ const (
 	HandleDIDPath                   = wellKnownPathPrefix + "atproto-did"
 	AuthorizationServerMetadataPath = wellKnownPathPrefix + "oauth-authorization-server"
 	ProtectedResourceMetadataPath   = wellKnownPathPrefix + "oauth-protected-resource"
-)
 
-const (
+	// DNS configuration.
 	handleTXTNamePrefix = "_atproto."
 	maxDNSNameLength    = 253
-)
 
-const OAuthSigningAlgorithm = "ES256"
+	// OAuth configuration.
+	OAuthSigningAlgorithm = "ES256"
+	OAuthResponseType     = "code"
+	PKCEChallengeMethod   = "S256"
+)

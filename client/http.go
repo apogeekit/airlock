@@ -26,13 +26,16 @@ func (c *atProtoOAuthClient) fetchOAuthMetadata(ctx context.Context, endpoint st
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP status %s", resp.Status)
 	}
+	return readJSONResponseBody(resp, maxMetadataSize)
+}
 
+func readJSONResponseBody(resp *http.Response, maxBytes int64) ([]byte, error) {
 	contentType := resp.Header.Get("Content-Type")
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "application/json" {
 		return nil, fmt.Errorf("expected Content-Type application/json, got %q", contentType)
 	}
-	return readLimitedResponseBody(resp.Body, maxMetadataSize)
+	return readLimitedResponseBody(resp.Body, maxBytes)
 }
 
 func readLimitedResponseBody(body io.Reader, maxBytes int64) ([]byte, error) {

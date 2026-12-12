@@ -1,7 +1,6 @@
 package model
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -96,25 +95,9 @@ func marshalJWTObject(value any) ([]byte, map[string]json.RawMessage, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
-		return nil, nil, errors.New("must be a JSON object")
-	}
-	fields := make(map[string]json.RawMessage)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		name := token.(string)
-		if _, exists := fields[name]; exists {
-			return nil, nil, fmt.Errorf("duplicate JSON member %q", name)
-		}
-		var field json.RawMessage
-		if err := decoder.Decode(&field); err != nil {
-			return nil, nil, err
-		}
-		fields[name] = field
+	fields, err := decodeJSONObject(data)
+	if err != nil {
+		return nil, nil, err
 	}
 	return data, fields, nil
 }

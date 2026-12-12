@@ -48,9 +48,16 @@ func dpopResponse(status int, nonce string, body io.ReadCloser) *http.Response {
 
 func verifyDPoPProof(t *testing.T, proof string, key *ecdsa.PublicKey) model.DPoPClaims {
 	t.Helper()
-	parts := strings.Split(proof, ".")
+	var claims model.DPoPClaims
+	verifySignedJWT(t, proof, key, &claims)
+	return claims
+}
+
+func verifySignedJWT(t *testing.T, token string, key *ecdsa.PublicKey, claims any) {
+	t.Helper()
+	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		t.Fatal("expected a compact DPoP JWT")
+		t.Fatal("expected a compact JWT")
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || len(sig) != 64 {
@@ -58,17 +65,15 @@ func verifyDPoPProof(t *testing.T, proof string, key *ecdsa.PublicKey) model.DPo
 	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	if !ecdsa.Verify(key, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
-		t.Fatal("proof was not signed with the session key")
+		t.Fatal("JWT was not signed with the expected key")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var claims model.DPoPClaims
-	if err := json.Unmarshal(payload, &claims); err != nil {
+	if err := json.Unmarshal(payload, claims); err != nil {
 		t.Fatal(err)
 	}
-	return claims
 }
 
 func TestSetDPoPHeadersReplacesFactoryCredentials(t *testing.T) {
