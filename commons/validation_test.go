@@ -25,6 +25,7 @@ func TestValidateDID(t *testing.T) {
 		{"empty method", "did::alice.com", false},
 		{"empty identifier", "did:web:", false},
 		{"uppercase method", "did:WEB:alice.com", false},
+		{"non-ASCII lowercase method", "did:wéb:alice.com", false},
 		{"digit in method", "did:web1:alice.com", false},
 		{"trailing colon", "did:web:alice.com:", false},
 		{"trailing percent", "did:web:alice.com%", false},
@@ -64,6 +65,7 @@ func TestValidateHandle(t *testing.T) {
 		{"trailing hyphen", "alice-.com", false},
 		{"underscore", "alice_bob.com", false},
 		{"Unicode label", "bücher.de", false},
+		{"non-ASCII digit", "alice\u0662.com", false},
 		{"digit at the start of the TLD", "alice.1com", false},
 		{"URI instead of a handle", "at://alice.com", false},
 	} {

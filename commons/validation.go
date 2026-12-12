@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"unicode"
 )
 
 // ValidateDID checks general AT Protocol DID identifier syntax for any method.
@@ -21,7 +22,7 @@ func ValidateDID(did string) error {
 		return errors.New("DID must contain a nonempty method and identifier")
 	}
 	for _, char := range method {
-		if char < 'a' || char > 'z' {
+		if char > unicode.MaxASCII || !unicode.IsLower(char) {
 			return errors.New("DID method must contain only lowercase ASCII letters")
 		}
 	}
@@ -65,7 +66,7 @@ func ValidateHandle(handle string) error {
 	}
 
 	finalLabel := labels[len(labels)-1]
-	if finalLabel[0] >= '0' && finalLabel[0] <= '9' {
+	if !unicode.IsLetter(rune(finalLabel[0])) {
 		return errors.New("the final handle label must start with an ASCII letter")
 	}
 	return nil
@@ -91,7 +92,5 @@ func IsAllowedHandleTLD(tld string) bool {
 }
 
 func isASCIIAlphanumeric(char rune) bool {
-	return char >= 'a' && char <= 'z' ||
-		char >= 'A' && char <= 'Z' ||
-		char >= '0' && char <= '9'
+	return char <= unicode.MaxASCII && (unicode.IsLetter(char) || unicode.IsDigit(char))
 }
