@@ -67,7 +67,7 @@ func SignDPoPProof(
 ) (string, error) {
 	// HTTP methods are case-sensitive tokens (RFC 9110 §§5.6.2, 9.1).
 	if method == "" || strings.ContainsFunc(method, func(r rune) bool {
-		return r < '!' || r > '~' || strings.ContainsRune(`"(),/:;<=>?@[\]{}`, r)
+		return !isVisibleASCII(r) || strings.ContainsRune(`"(),/:;<=>?@[\]{}`, r)
 	}) {
 		return "", errors.New("DPoP proof: invalid HTTP method")
 	}

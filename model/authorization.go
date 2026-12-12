@@ -159,3 +159,7 @@ func parseHTTPSURL(raw string) (*url.URL, error) {
 	}
 	return u, nil
 }
+
+func isVisibleASCII(r rune) bool {
+	return r <= unicode.MaxASCII && unicode.IsPrint(r) && !unicode.IsSpace(r)
+}

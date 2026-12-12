@@ -133,6 +133,7 @@ func TestSignDPoPProofInvalidInput(t *testing.T) {
 		{"empty method", key, "", target},
 		{"space in method", key, "GET ", target},
 		{"separator in method", key, "GET/", target},
+		{"non-ASCII method", key, "GÉT", target},
 		{"insecure URL", key, "POST", "http://auth.example/token"},
 		{"credentials", key, "POST", "https://user@auth.example/token"},
 	} {

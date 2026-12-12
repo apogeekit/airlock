@@ -108,7 +108,7 @@ func validateClientScope(scope string) error {
 	for _, token := range tokens {
 		// https://www.rfc-editor.org/rfc/rfc6749#section-3.3
 		if token == "" || strings.ContainsFunc(token, func(r rune) bool {
-			return r < '!' || r > '~' || r == '"' || r == '\\'
+			return !isVisibleASCII(r) || r == '"' || r == '\\'
 		}) {
 			return fmt.Errorf("invalid scope token %q", token)
 		}
