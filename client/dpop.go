@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/apogeekit/airlock/model"
@@ -26,6 +27,7 @@ const (
 
 // RequestFactory builds a fresh request, including its body and any client
 // assertion, for each attempt. The method and destination must stay the same.
+// The executor sets DPoP and Authorization, not the factory.
 type RequestFactory func(ctx context.Context) (*http.Request, error)
 
 // sendDPoPRequest retries once on a nonce challenge. The caller must close
@@ -120,6 +122,13 @@ func setDPoPHeaders(req *http.Request, key *ecdsa.PrivateKey, nonces *model.DPoP
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}
+	// Header.Set and Header.Del only affect canonical keys. A factory can
+	// also populate the map directly, so clear all spellings of both headers.
+	for name := range req.Header {
+		if strings.EqualFold(name, authorizationHeader) || strings.EqualFold(name, dpopHeader) {
+			delete(req.Header, name)
+		}
+	}
 	req.Header.Set(dpopHeader, proof)
 	if accessToken != "" {
 		req.Header.Set(authorizationHeader, dpopAuthorizationPrefix+accessToken)
@@ -143,9 +152,50 @@ func isDPoPNonceChallenge(resp *http.Response) (bool, error) {
 		io.Closer
 	}{bytes.NewReader(data), resp.Body}
 
-	var fields map[string]any
-	if err := json.Unmarshal(data, &fields); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	code, err := decodeOAuthErrorCode(decoder)
+	if err != nil {
 		return false, fmt.Errorf("decode OAuth error: %w", err)
 	}
-	return fields["error"] == "use_dpop_nonce", nil
+	if _, err := decoder.Token(); err != io.EOF {
+		return false, errors.New("decode OAuth error: unexpected trailing data")
+	}
+	return code == "use_dpop_nonce", nil
+}
+
+// A map would silently keep the last "error" value. Only a single, exact
+// top-level member can authorize a retry.
+func decodeOAuthErrorCode(decoder *json.Decoder) (string, error) {
+	token, err := decoder.Token()
+	if err != nil {
+		return "", err
+	}
+	if token == nil { // JSON null carries no error code.
+		return "", nil
+	}
+	if token != json.Delim('{') {
+		return "", errors.New("expected a JSON object")
+	}
+	var code string
+	var seenError bool
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return "", err
+		}
+		var value any
+		if err := decoder.Decode(&value); err != nil {
+			return "", err
+		}
+		if name != "error" {
+			continue
+		}
+		if seenError {
+			return "", errors.New(`duplicate JSON member "error"`)
+		}
+		seenError = true
+		code, _ = value.(string)
+	}
+	_, err = decoder.Token() // Closing brace.
+	return code, err
 }

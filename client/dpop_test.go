@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -68,6 +69,39 @@ func verifyDPoPProof(t *testing.T, proof string, key *ecdsa.PublicKey) model.DPo
 		t.Fatal(err)
 	}
 	return claims
+}
+
+func TestSetDPoPHeadersReplacesFactoryCredentials(t *testing.T) {
+	key := testDPoPKey(t)
+	for _, tt := range []struct {
+		name        string
+		accessToken string
+		wantAuth    []string
+	}{
+		{"no token", "", nil},
+		{"with token", "access-token", []string{"DPoP access-token"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req, err := newDPoPTestRequest(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Authorization", "Bearer stale")
+			// A factory can also set noncanonical keys directly on the map.
+			req.Header["authorization"] = []string{"Basic stale"}
+			req.Header["DPoP"] = []string{"stale-proof"}
+			if err := setDPoPHeaders(req, key, &model.DPoPNonceStore{}, tt.accessToken); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(req.Header.Values("Authorization"), tt.wantAuth) {
+				t.Error("Authorization does not match the supplied access token")
+			}
+			if req.Header["authorization"] != nil || req.Header["DPoP"] != nil {
+				t.Error("noncanonical factory credentials survived")
+			}
+			verifyDPoPProof(t, req.Header.Get("DPoP"), &key.PublicKey)
+		})
+	}
 }
 
 func TestSendDPoPRequestNonceRetry(t *testing.T) {
@@ -156,6 +190,10 @@ func TestSendDPoPRequestFinalResponse(t *testing.T) {
 		{"success", http.StatusOK, `{"ok":true}`, 1},
 		{"repeated challenge", http.StatusBadRequest, dpopChallenge, 2},
 		{"other OAuth error", http.StatusBadRequest, ` {"error":"invalid_client","detail":"use_dpop_nonce"} `, 1},
+		{"nested error", http.StatusBadRequest, `{"error":"invalid_client","details":{"error":"use_dpop_nonce"}}`, 1},
+		{"wrong case", http.StatusBadRequest, `{"Error":"use_dpop_nonce"}`, 1},
+		{"non-string error", http.StatusBadRequest, `{"error":123}`, 1},
+		{"null response", http.StatusBadRequest, `null`, 1},
 		{"resource server", http.StatusUnauthorized, dpopChallenge, 1},
 		{"server error", http.StatusInternalServerError, dpopChallenge, 1},
 	} {
@@ -210,7 +248,13 @@ func TestSendDPoPRequestRejectsInvalidResponse(t *testing.T) {
 		{"success without nonce", http.StatusOK, "", strings.NewReader(`{}`)},
 		{"challenge without nonce", http.StatusBadRequest, "", strings.NewReader(dpopChallenge)},
 		{"invalid nonce", http.StatusOK, "two tokens", strings.NewReader(`{}`)},
-		{"invalid JSON", http.StatusBadRequest, "valid", strings.NewReader(dpopChallenge + `{}`)},
+		{"truncated challenge", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"use_dpop_nonce"`)},
+		{"trailing JSON", http.StatusBadRequest, "valid", strings.NewReader(dpopChallenge + `{}`)},
+		{"number overflow", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"use_dpop_nonce","detail":1e1000}`)},
+		{"challenge last", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"invalid_client","error":"use_dpop_nonce"}`)},
+		{"challenge first", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"use_dpop_nonce","error":"invalid_client"}`)},
+		{"identical errors", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"use_dpop_nonce","error":"use_dpop_nonce"}`)},
+		{"escaped duplicate", http.StatusBadRequest, "valid", strings.NewReader(`{"error":"","e\u0072ror":"use_dpop_nonce"}`)},
 		{"read failure", http.StatusBadRequest, "valid", &failingBody{}},
 		{"oversized error", http.StatusBadRequest, "valid", strings.NewReader(dpopChallenge + strings.Repeat(" ", maxOAuthErrorSize*2))},
 	} {
