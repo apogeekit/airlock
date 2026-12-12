@@ -1,0 +1,151 @@
+package client
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/apogeekit/airlock/model"
+)
+
+const (
+	maxDPoPAttempts   = 2 // Client policy: one request and one nonce-driven retry.
+	maxOAuthErrorSize = 64 << 10
+
+	dpopHeader              = "DPoP"
+	authorizationHeader     = "Authorization"
+	dpopAuthorizationPrefix = dpopHeader + " "
+)
+
+// RequestFactory builds a fresh request, including its body and any client
+// assertion, for each attempt. The method and destination must stay the same.
+type RequestFactory func(ctx context.Context) (*http.Request, error)
+
+// sendDPoPRequest retries once on a nonce challenge. The caller must close
+// the final response body, even if the server challenges again.
+func (c *atProtoOAuthClient) sendDPoPRequest(
+	ctx context.Context,
+	key *ecdsa.PrivateKey,
+	nonces *model.DPoPNonceStore,
+	accessToken string,
+	buildRequest RequestFactory,
+) (*http.Response, error) {
+	if nonces == nil || buildRequest == nil {
+		return nil, errors.New("DPoP requires a nonce store and a request factory")
+	}
+
+	var method string
+	var target url.URL
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		req, err := buildRequest(ctx)
+		switch {
+		case err != nil:
+			err = fmt.Errorf("build DPoP request: %w", err)
+		case ctx.Err() != nil:
+			err = ctx.Err()
+		case req == nil || req.URL == nil:
+			err = errors.New("DPoP request requires a URL")
+		case req.URL.Opaque != "" || (req.Host != "" && req.Host != req.URL.Host):
+			err = errors.New("DPoP request must not override the URL destination")
+		case attempt > 1 && (req.Method != method || *req.URL != target):
+			err = errors.New("DPoP retry changed the request method or destination")
+		default:
+			// Snapshot the full URL by value, including the query omitted from htu.
+			method, target = req.Method, *req.URL
+			err = setDPoPHeaders(req, key, nonces, accessToken)
+		}
+		if err != nil {
+			// Do has not taken ownership of the request body yet.
+			if req != nil && req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, err
+		}
+
+		resp, err := c.httpClient.Do(req.WithContext(ctx))
+		if err != nil {
+			return nil, err
+		}
+		if err := ctx.Err(); err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+		// AT Protocol requires DPoP-Nonce on every response to a request
+		// with a DPoP proof, even on success.
+		// See https://atproto.com/specs/oauth#demonstrating-proof-of-possession-d-po-p.
+		nonce, err := extractDPoPNonce(resp)
+		if err == nil {
+			err = nonces.Set(target.String(), nonce)
+		}
+		if err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+		// Once the budget is exhausted, even a 400 body belongs to the caller.
+		if attempt == maxDPoPAttempts {
+			return resp, nil
+		}
+		challenge, err := isDPoPNonceChallenge(resp)
+		if err != nil {
+			resp.Body.Close()
+			return nil, err
+		}
+		if !challenge {
+			return resp, nil
+		}
+		resp.Body.Close()
+	}
+}
+
+func setDPoPHeaders(req *http.Request, key *ecdsa.PrivateKey, nonces *model.DPoPNonceStore, accessToken string) error {
+	targetURL := req.URL.String()
+	nonce, err := nonces.Get(targetURL)
+	if err != nil {
+		return err
+	}
+	proof, err := model.SignDPoPProof(key, req.Method, targetURL, nonce, accessToken, time.Now())
+	if err != nil {
+		return err
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	req.Header.Set(dpopHeader, proof)
+	if accessToken != "" {
+		req.Header.Set(authorizationHeader, dpopAuthorizationPrefix+accessToken)
+	}
+	return nil
+}
+
+// isDPoPNonceChallenge checks authorization-server errors (RFC 9449 §8.1)
+// after the response nonce has been validated.
+func isDPoPNonceChallenge(resp *http.Response) (bool, error) {
+	if resp.StatusCode != http.StatusBadRequest {
+		return false, nil
+	}
+	data, err := readLimitedResponseBody(resp.Body, maxOAuthErrorSize)
+	if err != nil {
+		return false, err
+	}
+	// Replay the original bytes and keep Close tied to the transport body.
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(data), resp.Body}
+
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return false, fmt.Errorf("decode OAuth error: %w", err)
+	}
+	return fields["error"] == "use_dpop_nonce", nil
+}
