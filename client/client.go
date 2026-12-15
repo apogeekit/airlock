@@ -13,13 +13,18 @@ import (
 	"github.com/apogeekit/airlock/storage"
 )
 
-// ATProtoOAuthClient discovers AT Protocol identities and starts OAuth logins.
+// ATProtoOAuthClient discovers AT Protocol identities and handles OAuth logins.
 type ATProtoOAuthClient interface {
 	// StartAuthorization starts a login for handle using scopes declared in
 	// the configured metadata. It returns a redirect URL only after saving
 	// the transaction for sessionID. The caller manages the session cookie
 	// and issues the redirect. Requires WithAuthorization.
 	StartAuthorization(ctx context.Context, handle, scope, sessionID string) (string, error)
+
+	// CompleteAuthorization consumes a single-use callback using r.URL.RawQuery
+	// and the same browser session ID passed to StartAuthorization. The caller
+	// must keep the returned session on the server. Requires WithAuthorization.
+	CompleteAuthorization(ctx context.Context, rawQuery, sessionID string) (*model.Session, error)
 
 	// Discover returns the verified identity for a handle and the validated
 	// metadata for the authorization server advertised by its PDS.
@@ -55,9 +60,9 @@ type atProtoOAuthClient struct {
 // ClientOption configures an ATProtoOAuthClient at construction time.
 type ClientOption func(*atProtoOAuthClient) error
 
-// WithAuthorization enables StartAuthorization with the app's published metadata,
-// its matching private signing key and a shared transaction store. Do not modify
-// the signing key while the client is in use.
+// WithAuthorization enables StartAuthorization and CompleteAuthorization with
+// the app's published metadata, its matching private signing key and a shared
+// transaction store. Do not modify the signing key while the client is in use.
 func WithAuthorization(
 	metadata *model.ClientMetadata,
 	signingKey *ecdsa.PrivateKey,

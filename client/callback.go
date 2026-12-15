@@ -10,6 +10,29 @@ import (
 	"github.com/apogeekit/airlock/model"
 )
 
+func (c *atProtoOAuthClient) CompleteAuthorization(
+	ctx context.Context,
+	rawQuery string,
+	sessionID string,
+) (*model.Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	callback, err := model.ParseAuthorizationCallback(rawQuery)
+	if err != nil {
+		return nil, err
+	}
+	transaction, err := c.consumeAuthorizationCallback(ctx, callback, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	tokens, err := c.exchangeAuthorizationCode(ctx, transaction, callback.Code)
+	if err != nil {
+		return nil, err
+	}
+	return model.NewSession(transaction, tokens, time.Now())
+}
+
 // consumeAuthorizationCallback binds a parsed callback to its initiating session.
 // Once Take succeeds, even a denial or issuer mismatch consumes the login.
 func (c *atProtoOAuthClient) consumeAuthorizationCallback(

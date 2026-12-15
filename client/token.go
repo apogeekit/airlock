@@ -72,8 +72,8 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 	if err != nil {
 		return nil, err
 	}
-	if tokens.Subject != transaction.AuthorizationContext.Identity.DID {
-		return nil, errors.New("exchange authorization code: token subject does not match the requested account")
+	if err := tokens.ValidateSubject(transaction.AuthorizationContext.Identity.DID); err != nil {
+		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 	return tokens, nil
 }

@@ -1,8 +1,8 @@
 # Airlock
 
-Work-in-progress Go library for AT Protocol OAuth. The public client verifies
-identities, discovers OAuth metadata, and starts authorization. Callback
-validation and authorization code exchange are currently internal.
+Work-in-progress Go library for AT Protocol OAuth. The client verifies
+identities, discovers OAuth metadata, and completes authorization to create
+a server-side session.
 
 ## Configure the client
 
@@ -60,14 +60,35 @@ Airlock limits `store.Save` to the earlier of the caller's deadline and the
 PAR request URI's expiration. If the store reports success too late,
 `StartAuthorization` returns an error and no URL. Redirect promptly on success.
 
-The pending login has an independent ten-minute callback deadline. The callback
-can use `store.Take` with the same session ID and the returned `state` to
-consume the transaction once.
-
 `storage.NewMemoryTransactionStore()` keeps transactions in one process only.
 They are lost on restart. A durable `storage.TransactionStore` will need
 explicit support for restoring the DPoP private key and nonces: ordinary JSON
 omits both.
+
+## Complete authorization
+
+In the callback handler, use the same opaque browser session ID that started
+the login. Pass the raw query so Airlock can detect malformed and duplicate
+parameters:
+
+```go
+session, err := oauth.CompleteAuthorization(r.Context(), r.URL.RawQuery, sessionID)
+if err != nil {
+    http.Error(w, "Could not complete sign-in", http.StatusBadRequest)
+    return
+}
+// Store session on the server. Give the browser only an opaque session ID.
+```
+
+The pending login has a ten-minute deadline. Airlock consumes it once, even
+if the user declines or the token exchange fails. Start a new login rather
+than replaying the callback.
+
+Use `session.Scope` for the permissions actually granted. A zero
+`session.AccessTokenExpiresAt` means the server did not provide a lifetime.
+Keep the session and its DPoP key together. Do not log the callback query or
+tokens, or send the session to the browser. JSON omits the credentials and
+cannot restore a usable session.
 
 ## Checks
 

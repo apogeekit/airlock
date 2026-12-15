@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -28,40 +29,66 @@ func ParseTokenResponse(data []byte) (*TokenResponse, error) {
 		return nil, errors.New("token response: expected a JSON success object")
 	}
 	var response TokenResponse
-	if !decodeToken(fields["access_token"], &response.AccessToken) {
-		return nil, errors.New("token response: invalid access_token")
-	}
-	if json.Unmarshal(fields["token_type"], &response.TokenType) != nil || !strings.EqualFold(response.TokenType, "DPoP") {
-		return nil, errors.New("token response: token_type must be DPoP")
-	}
-	if raw, ok := fields["refresh_token"]; ok && !decodeToken(raw, &response.RefreshToken) {
-		return nil, errors.New("token response: invalid refresh_token")
+	for _, field := range []struct {
+		name string
+		dest *string
+	}{
+		{"access_token", &response.AccessToken},
+		{"refresh_token", &response.RefreshToken},
+		{"token_type", &response.TokenType},
+		{"scope", &response.Scope},
+		{"sub", &response.Subject},
+	} {
+		if raw, ok := fields[field.name]; ok && (json.Unmarshal(raw, field.dest) != nil || *field.dest == "") {
+			return nil, fmt.Errorf("token response: invalid %s", field.name)
+		}
 	}
 	if raw, ok := fields["expires_in"]; ok {
-		const maxSeconds = math.MaxInt64 / int64(time.Second)
 		var seconds int64
-		if json.Unmarshal(raw, &seconds) != nil || seconds <= 0 || seconds > maxSeconds {
+		if json.Unmarshal(raw, &seconds) != nil {
 			return nil, errors.New("token response: invalid expires_in")
 		}
 		response.ExpiresIn = &seconds
 	}
-	if json.Unmarshal(fields["scope"], &response.Scope) != nil || validateClientScope(response.Scope) != nil {
-		return nil, errors.New("token response: invalid scope or missing atproto")
-	}
-	if json.Unmarshal(fields["sub"], &response.Subject) != nil || commons.ValidateDID(response.Subject) != nil {
-		return nil, errors.New("token response: sub must be a DID")
+	if err := response.validate(); err != nil {
+		return nil, err
 	}
 	return &response, nil
 }
 
-func decodeToken(raw json.RawMessage, token *string) bool {
-	if json.Unmarshal(raw, token) != nil || *token == "" {
-		return false
+// ValidateSubject requires the exact DID of the account that initiated the login.
+func (r *TokenResponse) ValidateSubject(expectedDID string) error {
+	if r.Subject == "" || r.Subject != expectedDID {
+		return errors.New("token subject does not match the requested account")
 	}
-	for _, r := range *token {
+	return nil
+}
+
+// NewSession can also receive a TokenResponse constructed without parsing JSON.
+func (r *TokenResponse) validate() error {
+	const maxSeconds = math.MaxInt64 / int64(time.Second)
+	switch {
+	case !validToken(r.AccessToken):
+		return errors.New("token response: invalid access_token")
+	case r.RefreshToken != "" && !validToken(r.RefreshToken):
+		return errors.New("token response: invalid refresh_token")
+	case !strings.EqualFold(r.TokenType, "DPoP"):
+		return errors.New("token response: token_type must be DPoP")
+	case r.ExpiresIn != nil && (*r.ExpiresIn <= 0 || *r.ExpiresIn > maxSeconds):
+		return errors.New("token response: invalid expires_in")
+	case validateClientScope(r.Scope) != nil:
+		return errors.New("token response: invalid scope or missing atproto")
+	case commons.ValidateDID(r.Subject) != nil:
+		return errors.New("token response: sub must be a DID")
+	}
+	return nil
+}
+
+func validToken(token string) bool {
+	for _, r := range token {
 		if !isVisibleASCII(r) {
 			return false
 		}
 	}
-	return true
+	return token != ""
 }

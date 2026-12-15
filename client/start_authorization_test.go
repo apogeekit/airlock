@@ -92,7 +92,7 @@ func TestStartAuthorizationValidatesBeforeDiscovery(t *testing.T) {
 	}
 }
 
-func newAuthorizationTestClient(t *testing.T, server string, par roundTripFunc, option ClientOption) ATProtoOAuthClient {
+func newAuthorizationTestClient(t *testing.T, server string, post roundTripFunc, option ClientOption) ATProtoOAuthClient {
 	t.Helper()
 	resolver := txtResolverFunc(func(_ context.Context, name string) ([]string, error) {
 		if name != "_atproto.alice.example.com." {
@@ -114,12 +114,12 @@ func newAuthorizationTestClient(t *testing.T, server string, par roundTripFunc, 
 			body = `{"resource":"https://pds.example","authorization_servers":["https://issuer.example"]}`
 		case "https://issuer.example/.well-known/oauth-authorization-server":
 			body = server
-		case "https://auth.example/par":
+		case "https://auth.example/par", "https://auth.example/token":
 			defer req.Body.Close()
 			if err := req.ParseForm(); err != nil {
 				t.Fatal(err)
 			}
-			return par(req)
+			return post(req)
 		default:
 			t.Fatalf("unexpected request to %s", req.URL)
 		}
