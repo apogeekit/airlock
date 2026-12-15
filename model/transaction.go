@@ -4,8 +4,6 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 )
 
@@ -39,14 +37,8 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 	if len(client.RedirectURIs) == 0 || client.RedirectURIs[0] == "" {
 		return nil, errors.New("authorization transaction: client metadata must specify a redirect URI")
 	}
-	if err := validateClientScope(scope); err != nil {
+	if err := client.ValidateRequestedScope(scope); err != nil {
 		return nil, fmt.Errorf("authorization transaction: %w", err)
-	}
-	declaredScopes := strings.Split(client.Scope, " ")
-	for _, token := range strings.Split(scope, " ") {
-		if !slices.Contains(declaredScopes, token) {
-			return nil, fmt.Errorf("authorization transaction: requested scope %q is not declared in client metadata", token)
-		}
 	}
 
 	pkce, err := GeneratePKCE()

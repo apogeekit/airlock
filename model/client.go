@@ -1,6 +1,7 @@
 package model
 
 import (
+	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,6 +97,49 @@ func ValidateConfidentialClientID(raw string) error {
 		decoded, _ := url.PathUnescape(segment) // EscapedPath returns valid escapes.
 		if decoded == "." || decoded == ".." {
 			return errors.New("must not contain dot path segments")
+		}
+	}
+	return nil
+}
+
+// ValidateForAuthorization checks the metadata used to start a web login and
+// verifies that the client's JWKS advertises the configured signing key.
+func (m ClientMetadata) ValidateForAuthorization(signingKey *ecdsa.PrivateKey) error {
+	if err := ValidateConfidentialClientID(m.ClientID); err != nil {
+		return fmt.Errorf("invalid client ID: %w", err)
+	}
+	if len(m.RedirectURIs) == 0 {
+		return errors.New("a redirect URI is required")
+	}
+	if _, err := ParseOAuthHTTPSURL(m.RedirectURIs[0]); err != nil {
+		return fmt.Errorf("invalid redirect URI: %w", err)
+	}
+	if err := validateClientScope(m.Scope); err != nil {
+		return err
+	}
+	if err := validateES256Key(signingKey); err != nil {
+		return fmt.Errorf("invalid client signing key: %w", err)
+	}
+	jwk, err := signingKeyJWK(signingKey)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(m.JWKS.Keys, *jwk) {
+		return errors.New("client signing key is not advertised in the client's JWKS")
+	}
+	return nil
+}
+
+// ValidateRequestedScope checks that the requested scopes are valid and
+// declared in the client's metadata.
+func (m ClientMetadata) ValidateRequestedScope(scope string) error {
+	if err := validateClientScope(scope); err != nil {
+		return err
+	}
+	declared := strings.Split(m.Scope, " ")
+	for token := range strings.SplitSeq(scope, " ") {
+		if !slices.Contains(declared, token) {
+			return fmt.Errorf("requested scope %q is not declared in client metadata", token)
 		}
 	}
 	return nil

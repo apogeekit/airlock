@@ -1,17 +1,38 @@
 # Airlock
 
-Work-in-progress Go library for AT Protocol OAuth. It resolves and verifies
-identities, discovers OAuth metadata, and builds client metadata and public JWKs.
-The OAuth authorization flow is not implemented yet.
+Work-in-progress Go library for AT Protocol OAuth. It verifies identities,
+discovers OAuth metadata, and starts authorization. Callback handling and
+token exchange are not implemented yet.
 
-Pass a `model.ClientConfig` to `model.NewClientMetadata`:
+## Configure the client
+
+Use your application's P-256 `signingKey` to build the metadata and publish
+the resulting JSON at `metadata.ClientID`. Create the client and transaction
+store once and share them across requests.
 
 ```go
+publicKeySEC1, err := signingKey.PublicKey.Bytes()
+if err != nil {
+    return err
+}
 metadata, err := model.NewClientMetadata(publicKeySEC1, model.ClientConfig{
     BaseURL:    "https://backend.example",
     ClientName: "Example App",
     Scope:      "atproto",
 })
+if err != nil {
+    return err
+}
+
+store := storage.NewMemoryTransactionStore()
+oauth, err := client.NewATProtoOAuthClient(
+    httpclient.NewHttpClient(nil),
+    net.DefaultResolver,
+    client.WithAuthorization(metadata, signingKey, store),
+)
+if err != nil {
+    return err
+}
 ```
 
 `Scope` is a space-separated list and must include `atproto`. Use `atproto`
@@ -19,16 +40,31 @@ alone for sign-in only. Include `transition:generic` if you declare
 `transition:chat.bsky`. See the
 [AT Protocol OAuth specification](https://atproto.com/specs/oauth#authorization-scopes).
 
-## Pending logins
+Omit `WithAuthorization` if you only need identity resolution and discovery.
 
-Use `storage.TransactionStore` to bind pending logins to a browser session.
-Save each transaction after the pushed authorization request, then call `Take`
-with the same session ID and the callback's `state`. Each login can be taken
-once, and a callback from another browser cannot consume it.
+## Start authorization
+
+Your application manages the browser session cookie. Pass its opaque session ID
+to `StartAuthorization` and redirect only on success:
+
+```go
+redirectURL, err := oauth.StartAuthorization(r.Context(), handle, "atproto", sessionID)
+if err != nil {
+    http.Error(w, "Could not start sign-in", http.StatusInternalServerError)
+    return
+}
+http.Redirect(w, r, redirectURL, http.StatusSeeOther)
+```
+
+Airlock sends the pushed authorization request and saves the pending login
+before returning the URL. Redirect promptly: the request URI has its own short
+lifetime. The callback can use `store.Take` with the same session ID and
+the returned `state` to consume the transaction once.
 
 `storage.NewMemoryTransactionStore()` keeps transactions in one process only.
-They are lost on restart. A durable implementation will need explicit support
-for restoring the DPoP private key and nonces: ordinary JSON omits both.
+They are lost on restart. A durable `storage.TransactionStore` will need
+explicit support for restoring the DPoP private key and nonces: ordinary JSON
+omits both.
 
 ## Checks
 

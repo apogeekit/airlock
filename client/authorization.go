@@ -49,6 +49,58 @@ var reservedAuthorizationParams = map[string]bool{
 	"expires_in":    true,
 }
 
+func (c *atProtoOAuthClient) StartAuthorization(
+	ctx context.Context,
+	handle string,
+	scope string,
+	sessionID string,
+) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if c.metadata == nil {
+		return "", errors.New("start authorization: client requires WithAuthorization")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return "", errors.New("start authorization: session ID is required")
+	}
+	if err := c.metadata.ValidateRequestedScope(scope); err != nil {
+		return "", fmt.Errorf("start authorization: %w", err)
+	}
+
+	// Discover validates the handle before any DNS or HTTP request.
+	authorization, err := c.Discover(ctx, handle)
+	if err != nil {
+		return "", fmt.Errorf("start authorization: %w", err)
+	}
+	transaction, err := model.NewAuthorizationTransaction(authorization, c.metadata, scope)
+	if err != nil {
+		return "", fmt.Errorf("start authorization: %w", err)
+	}
+	par, err := c.pushAuthorizationRequest(ctx, transaction, c.signingKey, handle)
+	if err != nil {
+		return "", fmt.Errorf("start authorization: %w", err)
+	}
+	redirectURL, err := buildAuthorizationURL(
+		authorization.AuthorizationServer.AuthorizationEndpoint,
+		transaction.ClientID,
+		par.RequestURI,
+	)
+	if err != nil {
+		return "", fmt.Errorf("start authorization: %w", err)
+	}
+
+	// Save only after PAR has populated the signing key ID and DPoP nonces.
+	if err := c.transactionStore.Save(ctx, sessionID, transaction); err != nil {
+		var storageErr *model.StorageError
+		if !errors.As(err, &storageErr) {
+			err = &model.StorageError{Cause: err}
+		}
+		return "", fmt.Errorf("start authorization: save transaction: %w", err)
+	}
+	return redirectURL, nil
+}
+
 func (c *atProtoOAuthClient) fetchAuthorizationServerMetadata(
 	ctx context.Context,
 	issuer string,
