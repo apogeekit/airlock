@@ -15,6 +15,7 @@ const pendingTransactionLifetime = 10 * time.Minute
 type AuthorizationTransaction struct {
 	AuthorizationContext AuthorizationContext
 	ClientID             string
+	ClientSigningKeyID   string // The client assertion's kid, not the session's DPoP key.
 	RedirectURI          string
 	Scope                string
 	PKCE                 PKCE
@@ -60,9 +61,16 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 	if err != nil {
 		return nil, fmt.Errorf("authorization transaction: generate DPoP key: %w", err)
 	}
+	// During rotation the JWKS can contain several keys in no particular
+	// order. In that case the first client assertion selects the key.
+	var signingKeyID string
+	if len(client.JWKS.Keys) == 1 {
+		signingKeyID = client.JWKS.Keys[0].Kid
+	}
 	return &AuthorizationTransaction{
 		AuthorizationContext: *authorization,
 		ClientID:             client.ClientID,
+		ClientSigningKeyID:   signingKeyID,
 		RedirectURI:          client.RedirectURIs[0],
 		Scope:                scope,
 		PKCE:                 pkce,

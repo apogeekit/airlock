@@ -120,6 +120,9 @@ func TestPushAuthorizationRequestNonceRetry(t *testing.T) {
 	if attempts != 2 || !final.closed {
 		t.Errorf("attempts = %d, final response closed = %t", attempts, final.closed)
 	}
+	if transaction.ClientSigningKeyID == "" {
+		t.Error("PAR did not retain the client signing key ID")
+	}
 	if nonce, err := transaction.DPoPNonces().Get(dpopEndpoint); err != nil || nonce != "latest" {
 		t.Errorf("transaction nonce = (%q, %v), want latest", nonce, err)
 	}

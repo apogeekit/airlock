@@ -2,6 +2,7 @@ package model
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"time"
 
@@ -28,19 +29,38 @@ type ClientAssertionClaims struct {
 
 // SignClientAssertion signs a private_key_jwt with the authorization server's origin as its audience.
 func SignClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now time.Time) (string, error) {
+	assertion, _, err := signClientAssertion(key, clientID, issuer, "", now)
+	return assertion, err
+}
+
+// SignClientAssertion records the client key ID used for PAR, rejecting a
+// different key if the transaction is already bound to one.
+func (t *AuthorizationTransaction) SignClientAssertion(key *ecdsa.PrivateKey, now time.Time) (string, error) {
+	issuer := t.AuthorizationContext.AuthorizationServer.Issuer
+	assertion, kid, err := signClientAssertion(key, t.ClientID, issuer, t.ClientSigningKeyID, now)
+	if err == nil && t.ClientSigningKeyID == "" {
+		t.ClientSigningKeyID = kid
+	}
+	return assertion, err
+}
+
+func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID string, now time.Time) (assertion, kid string, err error) {
 	if err := validateConfidentialClientID(clientID); err != nil {
-		return "", fmt.Errorf("client assertion: invalid client ID: %w", err)
+		return "", "", fmt.Errorf("client assertion: invalid client ID: %w", err)
 	}
 	if err := ValidateAuthorizationServerOrigin(issuer); err != nil {
-		return "", fmt.Errorf("client assertion: invalid issuer: %w", err)
+		return "", "", fmt.Errorf("client assertion: invalid issuer: %w", err)
 	}
 	jwk, err := signingKeyJWK(key)
 	if err != nil {
-		return "", fmt.Errorf("client assertion: %w", err)
+		return "", "", fmt.Errorf("client assertion: %w", err)
+	}
+	if expectedKeyID != "" && jwk.Kid != expectedKeyID {
+		return "", "", errors.New("client assertion: signing key does not match the transaction")
 	}
 	jti, err := randomOAuthValue()
 	if err != nil {
-		return "", fmt.Errorf("client assertion: generate JWT ID: %w", err)
+		return "", "", fmt.Errorf("client assertion: generate JWT ID: %w", err)
 	}
 
 	header := ClientAssertionHeader{Alg: commons.OAuthSigningAlgorithm, Kid: jwk.Kid}
@@ -52,9 +72,9 @@ func SignClientAssertion(key *ecdsa.PrivateKey, clientID, issuer string, now tim
 		ExpiresAt: now.Add(clientAssertionLifetime).Unix(),
 		JWTID:     jti,
 	}
-	assertion, err := SignJWT(key, header, claims)
+	assertion, err = SignJWT(key, header, claims)
 	if err != nil {
-		return "", fmt.Errorf("client assertion: %w", err)
+		return "", "", fmt.Errorf("client assertion: %w", err)
 	}
-	return assertion, nil
+	return assertion, header.Kid, nil
 }

@@ -121,6 +121,55 @@ func TestAuthorizationTransactionJSONOmitsDPoPState(t *testing.T) {
 	}
 }
 
+func TestAuthorizationTransactionSigningKeyRotation(t *testing.T) {
+	old, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldJWK, err := signingKeyJWK(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentJWK, err := signingKeyJWK(current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorization := &AuthorizationContext{
+		AuthorizationServer: AuthorizationServerMetadata{Issuer: "https://auth.example"},
+	}
+	client := &ClientMetadata{
+		ClientID:     "https://app.example/oauth/client-metadata.json",
+		RedirectURIs: []string{"https://app.example/oauth/callback"},
+		Scope:        "atproto",
+		JWKS:         JWKS{Keys: []JWK{*oldJWK, *currentJWK}},
+	}
+	transaction, err := NewAuthorizationTransaction(authorization, client, client.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transaction.ClientSigningKeyID != "" {
+		t.Fatal("selected a signing key based on JWKS order")
+	}
+	assertion, err := transaction.SignClientAssertion(current, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _ := verifyES256JWT(t, assertion, &current.PublicKey)
+	if transaction.ClientSigningKeyID != currentJWK.Kid || header["kid"] != transaction.ClientSigningKeyID {
+		t.Fatal("transaction did not retain the signing key ID from the assertion")
+	}
+	if assertion, err := transaction.SignClientAssertion(old, time.Now()); err == nil || assertion != "" {
+		t.Error("signed an assertion with a different client key")
+	}
+	if transaction.ClientSigningKeyID != currentJWK.Kid {
+		t.Error("changed the transaction's signing key ID")
+	}
+}
+
 func TestNewAuthorizationTransactionRejectsInvalidInputs(t *testing.T) {
 	authorization := &AuthorizationContext{}
 	client := &ClientMetadata{

@@ -26,7 +26,7 @@ func buildPARRequestFactory(
 	return func(ctx context.Context) (*http.Request, error) {
 		server := &transaction.AuthorizationContext.AuthorizationServer
 		// A nonce retry needs a new assertion with its own JWT ID.
-		assertion, err := model.SignClientAssertion(signingKey, transaction.ClientID, server.Issuer, time.Now())
+		assertion, err := transaction.SignClientAssertion(signingKey, time.Now())
 		if err != nil {
 			return nil, err
 		}
