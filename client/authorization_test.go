@@ -186,7 +186,9 @@ func TestBuildAuthorizationURLRejectsConflictingParameters(t *testing.T) {
 	for _, parameter := range []string{
 		"client_id", "request_uri=", "request_uri=one&request_uri=two", "cl%69ent_id", "REQUEST_URI",
 		"request", "resource", "expires_in=90", "code_verifier=sensitive", "client_secret=sensitive",
-		"private_key=sensitive", "dpop_key=sensitive", "access_token=sensitive",
+		"private_key=sensitive", "dpop_key=sensitive", "dpop_nonce=sensitive", "code=sensitive",
+		"access_token=sensitive", "refresh_token=sensitive", "id_token=sensitive",
+		"code%5Fverifier=sensitive", "CLIENT_ASSERTION=sensitive",
 	} {
 		endpoint := "https://auth.example/authorize?realm=one&" + parameter
 		got, err := buildAuthorizationURL(endpoint, "https://app.example/metadata.json", "urn:example:123")

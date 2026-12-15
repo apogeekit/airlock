@@ -52,6 +52,9 @@ func TestMemoryTransactionStoreRoundTrip(t *testing.T) {
 	if got.DPoPKey() != want.DPoPKey() || got.DPoPNonces() != want.DPoPNonces() {
 		t.Error("did not retain the original DPoP key and nonce store")
 	}
+	if nonce, err := got.DPoPNonces().Get(endpoint); err != nil || nonce != "latest" {
+		t.Error("stored transaction lost its DPoP nonce")
+	}
 }
 
 func TestMemoryTransactionStoreSessionBinding(t *testing.T) {
@@ -155,30 +158,38 @@ func TestMemoryTransactionStoreConcurrentSaveAndTake(t *testing.T) {
 	var store MemoryTransactionStore
 	ctx := t.Context()
 	transaction := &model.AuthorizationTransaction{State: "state", ExpiresAt: time.Now().Add(time.Minute)}
-	var wg sync.WaitGroup
+	// Release all contenders together rather than letting the first finish
+	// before the other goroutines have started.
+	concurrently := func(call func()) {
+		const callers = 32
+		var ready, done sync.WaitGroup
+		ready.Add(callers)
+		for range callers {
+			done.Go(func() {
+				ready.Done()
+				ready.Wait()
+				call()
+			})
+		}
+		done.Wait()
+	}
 	var saves, takes atomic.Int32
-	for range 32 {
-		wg.Go(func() {
-			err := store.Save(ctx, "browser", transaction)
-			if err == nil {
-				saves.Add(1)
-			} else if !errors.Is(err, ErrDuplicateState) {
-				t.Errorf("Save: %v", err)
-			}
-		})
-	}
-	wg.Wait()
-	for range 32 {
-		wg.Go(func() {
-			got, err := store.Take(ctx, "browser", transaction.State)
-			if err == nil && got != nil && got.State == transaction.State {
-				takes.Add(1)
-			} else if got != nil || !errors.Is(err, model.ErrLoginNotFound) {
-				t.Errorf("Take: got transaction %t, error %v", got != nil, err)
-			}
-		})
-	}
-	wg.Wait()
+	concurrently(func() {
+		err := store.Save(ctx, "browser", transaction)
+		if err == nil {
+			saves.Add(1)
+		} else if !errors.Is(err, ErrDuplicateState) {
+			t.Errorf("Save: %v", err)
+		}
+	})
+	concurrently(func() {
+		got, err := store.Take(ctx, "browser", transaction.State)
+		if err == nil && got != nil && got.State == transaction.State {
+			takes.Add(1)
+		} else if got != nil || !errors.Is(err, model.ErrLoginNotFound) {
+			t.Errorf("Take: got transaction %t, error %v", got != nil, err)
+		}
+	})
 	if saves.Load() != 1 || takes.Load() != 1 {
 		t.Errorf("successful saves = %d, takes = %d, want one of each", saves.Load(), takes.Load())
 	}

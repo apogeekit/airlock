@@ -2,6 +2,8 @@ package client
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"io"
 	"net/http"
@@ -91,21 +93,36 @@ func TestStartAuthorization(t *testing.T) {
 	)
 	server := authorizationServerMetadataJSON(issuer)
 	conflict := strings.Replace(server, "/authorize\"", "/authorize?state=conflict\"", 1)
+	type parReply struct {
+		status int
+		nonce  string
+		body   string
+		err    error
+	}
+	created := parReply{status: http.StatusCreated, nonce: "latest", body: parResponseJSON}
+	challenge := parReply{status: http.StatusBadRequest, nonce: "challenge", body: dpopChallenge}
+	rejected := parReply{status: http.StatusBadRequest, nonce: "latest", body: `{"error":"invalid_request"}`}
+	transportErr := errors.New("PAR transport failed")
 	saveErr := errors.New("store unavailable")
 	for _, tt := range []struct {
 		name      string
 		server    string
-		parBody   string
+		par       []parReply
 		saveErr   error
-		wantPAR   int
 		wantSaves int
 		wantErr   string
 	}{
-		{"success", server, parResponseJSON, nil, 1, 1, ""},
-		{"discovery fails", `{}`, "", nil, 0, 0, "discover authorization"},
-		{"PAR fails", server, `{}`, nil, 1, 0, "request_uri"},
-		{"redirect conflicts", conflict, parResponseJSON, nil, 1, 0, "conflicting parameter"},
-		{"persistence fails", server, parResponseJSON, saveErr, 1, 1, "save transaction"},
+		{"success", server, []parReply{created}, nil, 1, ""},
+		{"success after nonce challenge", server, []parReply{challenge, created}, nil, 1, ""},
+		{"discovery fails", `{}`, nil, nil, 0, "discover authorization"},
+		{"PAR transport fails", server, []parReply{{err: transportErr}}, nil, 0, transportErr.Error()},
+		{"PAR rejected", server, []parReply{rejected}, nil, 0, "unexpected HTTP status 400"},
+		{"PAR retry rejected", server, []parReply{challenge, rejected}, nil, 0, "unexpected HTTP status 400"},
+		{"PAR missing nonce", server, []parReply{{status: http.StatusCreated, body: parResponseJSON}}, nil, 0, "DPoP-Nonce"},
+		{"PAR invalid body", server, []parReply{{status: http.StatusCreated, nonce: "latest", body: `{}`}}, nil, 0, "request_uri"},
+		{"redirect conflicts", conflict, []parReply{created}, nil, 0, "conflicting parameter"},
+		{"persistence fails", server, []parReply{created}, saveErr, 1, "save transaction"},
+		{"store returns StorageError", server, []parReply{created}, &model.StorageError{Cause: saveErr}, 1, "save transaction"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			metadata, key := testClientCredentials(t)
@@ -135,6 +152,10 @@ func TestStartAuthorization(t *testing.T) {
 					body = tt.server
 				case "https://auth.example/par":
 					defer req.Body.Close()
+					if parCalls >= len(tt.par) {
+						t.Fatal("unexpected extra PAR request")
+					}
+					reply := tt.par[parCalls]
 					parCalls++
 					if req.Method != http.MethodPost || store.saves != 0 {
 						t.Fatalf("PAR method = %s, prior saves = %d", req.Method, store.saves)
@@ -143,7 +164,10 @@ func TestStartAuthorization(t *testing.T) {
 						t.Fatal(err)
 					}
 					form, proof = req.PostForm, req.Header.Get("DPoP")
-					return dpopResponse(http.StatusCreated, "latest", io.NopCloser(strings.NewReader(tt.parBody))), nil
+					if reply.err != nil {
+						return nil, reply.err
+					}
+					return dpopResponse(reply.status, reply.nonce, io.NopCloser(strings.NewReader(reply.body))), nil
 				default:
 					t.Fatalf("unexpected request to %s", req.URL)
 				}
@@ -160,22 +184,26 @@ func TestStartAuthorization(t *testing.T) {
 			start := time.Now()
 			redirect, err := client.StartAuthorization(t.Context(), handle, scope, sessionID)
 			end := time.Now()
-			if parCalls != tt.wantPAR || store.saves != tt.wantSaves {
-				t.Fatalf("PAR calls, saves = %d, %d; want %d, %d", parCalls, store.saves, tt.wantPAR, tt.wantSaves)
+			if parCalls != len(tt.par) || store.saves != tt.wantSaves {
+				t.Fatalf("PAR calls, saves = %d, %d; want %d, %d", parCalls, store.saves, len(tt.par), tt.wantSaves)
 			}
 			if tt.wantErr != "" {
 				if redirect != "" || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("got URL %t, error %v; want no URL and error containing %q", redirect != "", err, tt.wantErr)
 				}
-				var storageErr *model.StorageError
-				if tt.saveErr != nil && (!errors.As(err, &storageErr) || !errors.Is(err, tt.saveErr)) {
-					t.Errorf("lost persistence error: %v", err)
+				if tt.saveErr != nil {
+					var storageErr *model.StorageError
+					if !errors.As(err, &storageErr) || storageErr.Cause != saveErr || !errors.Is(err, tt.saveErr) {
+						t.Errorf("expected one StorageError preserving the original cause: %v", err)
+					}
 				}
 				return
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Check the entire URL against public inputs only. No transaction
+			// secret may appear, even under another name or in a fragment.
 			wantURL := "https://auth.example/authorize?client_id=" + url.QueryEscape(metadata.ClientID) +
 				"&request_uri=" + url.QueryEscape("urn:ietf:params:oauth:request_uri:abc123")
 			if redirect != wantURL {
@@ -192,15 +220,23 @@ func TestStartAuthorization(t *testing.T) {
 			}
 			if tx.AuthorizationContext.Identity.DID != did || tx.AuthorizationContext.AuthorizationServer.Issuer != issuer ||
 				tx.ClientID != metadata.ClientID || tx.ClientSigningKeyID != metadata.JWKS.Keys[0].Kid ||
-				tx.RedirectURI != metadata.RedirectURIs[0] || tx.Scope != scope ||
-				tx.PKCE.Verifier == "" || tx.PKCE.Challenge != form.Get("code_challenge") {
+				tx.RedirectURI != metadata.RedirectURIs[0] || tx.Scope != scope {
 				t.Error("saved transaction does not match discovery and PAR")
+			}
+			digest := sha256.Sum256([]byte(tx.PKCE.Verifier))
+			wantChallenge := base64.RawURLEncoding.EncodeToString(digest[:])
+			if tx.PKCE.Verifier == "" || tx.PKCE.Challenge != wantChallenge ||
+				form.Get("code_challenge") != wantChallenge || form.Get("code_challenge_method") != "S256" {
+				t.Error("saved PKCE verifier does not match the S256 challenge sent in PAR")
 			}
 			const lifetime = 10 * time.Minute
 			if tx.ExpiresAt.Before(start.Add(lifetime)) || tx.ExpiresAt.After(end.Add(lifetime)) {
 				t.Error("pending login must retain its ten-minute deadline independently of PAR expires_in")
 			}
-			verifyDPoPProof(t, proof, &tx.DPoPKey().PublicKey)
+			claimsDPoP := verifyDPoPProof(t, proof, &tx.DPoPKey().PublicKey)
+			if parCalls == 2 && claimsDPoP.Nonce != challenge.nonce {
+				t.Error("PAR retry did not use the challenge nonce")
+			}
 			if nonce, err := tx.DPoPNonces().Get("https://auth.example/token"); err != nil || nonce != "latest" {
 				t.Errorf("saved DPoP nonce = (%q, %v), want latest", nonce, err)
 			}
