@@ -1,8 +1,8 @@
 # Airlock
 
-Work-in-progress Go library for AT Protocol OAuth. It verifies identities,
-discovers OAuth metadata, and starts authorization. Callback handling and
-token exchange are not implemented yet.
+Work-in-progress Go library for AT Protocol OAuth. The public client verifies
+identities, discovers OAuth metadata, and starts authorization. Callback
+validation and authorization code exchange are currently internal.
 
 ## Configure the client
 

@@ -7,16 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	"github.com/apogeekit/airlock/model"
 )
 
-const (
-	jwtBearerAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
-	maxPARResponseSize     = 64 << 10 // 64 KiB
-)
+const maxPARResponseSize = 64 << 10 // 64 KiB
 
 type parResult struct {
 	model.PARResponse
@@ -29,33 +25,19 @@ func buildPARRequestFactory(
 	loginHint string,
 ) RequestFactory {
 	return func(ctx context.Context) (*http.Request, error) {
-		server := &transaction.AuthorizationContext.AuthorizationServer
-		// A nonce retry needs a new assertion with its own JWT ID.
-		assertion, err := transaction.SignClientAssertion(signingKey, time.Now())
-		if err != nil {
-			return nil, err
-		}
 		form := url.Values{
-			"client_id":             {transaction.ClientID},
 			"redirect_uri":          {transaction.RedirectURI},
 			"scope":                 {transaction.Scope},
 			"state":                 {transaction.State},
 			"response_type":         {"code"},
 			"code_challenge":        {transaction.PKCE.Challenge},
 			"code_challenge_method": {"S256"},
-			"client_assertion_type": {jwtBearerAssertionType},
-			"client_assertion":      {assertion},
 		}
 		if loginHint != "" {
 			form.Set("login_hint", loginHint)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.PushedAuthorizationRequestEndpoint, strings.NewReader(form.Encode()))
-		if err != nil {
-			return nil, fmt.Errorf("create PAR request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("Accept", "application/json")
-		return req, nil
+		endpoint := transaction.AuthorizationContext.AuthorizationServer.PushedAuthorizationRequestEndpoint
+		return newOAuthFormRequest(ctx, endpoint, form, transaction, signingKey)
 	}
 }
 
