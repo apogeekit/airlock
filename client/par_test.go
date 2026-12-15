@@ -38,6 +38,21 @@ func testPARTransaction(t *testing.T) *model.AuthorizationTransaction {
 	return transaction
 }
 
+func TestBuildPARRequestFactoryOmitsEmptyLoginHint(t *testing.T) {
+	build := buildPARRequestFactory(testPARTransaction(t), testDPoPKey(t), "")
+	req, err := build(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer req.Body.Close()
+	if err := req.ParseForm(); err != nil {
+		t.Fatal(err)
+	}
+	if req.PostForm.Has("login_hint") {
+		t.Error("expected login_hint to be omitted when no handle is supplied")
+	}
+}
+
 func TestPushAuthorizationRequestNonceRetry(t *testing.T) {
 	transaction := testPARTransaction(t)
 	signingKey := testDPoPKey(t)

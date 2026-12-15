@@ -38,9 +38,11 @@ func buildPARRequestFactory(
 			"response_type":         {"code"},
 			"code_challenge":        {transaction.PKCE.Challenge},
 			"code_challenge_method": {"S256"},
-			"login_hint":            {loginHint},
 			"client_assertion_type": {jwtBearerAssertionType},
 			"client_assertion":      {assertion},
+		}
+		if loginHint != "" {
+			form.Set("login_hint", loginHint)
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.PushedAuthorizationRequestEndpoint, strings.NewReader(form.Encode()))
 		if err != nil {
