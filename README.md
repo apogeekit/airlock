@@ -56,10 +56,13 @@ if err != nil {
 http.Redirect(w, r, redirectURL, http.StatusSeeOther)
 ```
 
-Airlock sends the pushed authorization request and saves the pending login
-before returning the URL. Redirect promptly: the request URI has its own short
-lifetime. The callback can use `store.Take` with the same session ID and
-the returned `state` to consume the transaction once.
+Airlock limits `store.Save` to the earlier of the caller's deadline and the
+PAR request URI's expiration. If the store reports success too late,
+`StartAuthorization` returns an error and no URL. Redirect promptly on success.
+
+The pending login has an independent ten-minute callback deadline. The callback
+can use `store.Take` with the same session ID and the returned `state` to
+consume the transaction once.
 
 `storage.NewMemoryTransactionStore()` keeps transactions in one process only.
 They are lost on restart. A durable `storage.TransactionStore` will need

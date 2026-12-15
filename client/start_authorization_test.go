@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apogeekit/airlock/httpclient"
@@ -19,16 +20,24 @@ import (
 
 type recordingTransactionStore struct {
 	storage.MemoryTransactionStore
-	saves   int
-	saveErr error
+	saves        int
+	saveErr      error
+	saveDeadline time.Time
+	ackDelay     time.Duration
 }
 
 func (s *recordingTransactionStore) Save(ctx context.Context, sessionID string, transaction *model.AuthorizationTransaction) error {
 	s.saves++
+	s.saveDeadline, _ = ctx.Deadline()
 	if s.saveErr != nil {
 		return s.saveErr
 	}
-	return s.MemoryTransactionStore.Save(ctx, sessionID, transaction)
+	if err := s.MemoryTransactionStore.Save(ctx, sessionID, transaction); err != nil {
+		return err
+	}
+	// Simulate a successful commit acknowledged even after cancellation.
+	time.Sleep(s.ackDelay)
+	return nil
 }
 
 func TestStartAuthorizationValidatesBeforeDiscovery(t *testing.T) {
@@ -83,6 +92,50 @@ func TestStartAuthorizationValidatesBeforeDiscovery(t *testing.T) {
 	}
 }
 
+func newAuthorizationTestClient(t *testing.T, server string, par roundTripFunc, option ClientOption) ATProtoOAuthClient {
+	t.Helper()
+	resolver := txtResolverFunc(func(_ context.Context, name string) ([]string, error) {
+		if name != "_atproto.alice.example.com." {
+			t.Fatalf("unexpected TXT lookup: %s", name)
+		}
+		return []string{"did=did:web:alice.example.com"}, nil
+	})
+	transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch req.URL.String() {
+		case "https://alice.example.com/.well-known/atproto-did":
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
+		case "https://alice.example.com/.well-known/did.json":
+			body = `{
+				"id":"did:web:alice.example.com", "alsoKnownAs":["at://alice.example.com"],
+				"service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.example"}]
+			}`
+		case "https://pds.example/.well-known/oauth-protected-resource":
+			body = `{"resource":"https://pds.example","authorization_servers":["https://issuer.example"]}`
+		case "https://issuer.example/.well-known/oauth-authorization-server":
+			body = server
+		case "https://auth.example/par":
+			defer req.Body.Close()
+			if err := req.ParseForm(); err != nil {
+				t.Fatal(err)
+			}
+			return par(req)
+		default:
+			t.Fatalf("unexpected request to %s", req.URL)
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	client, err := NewATProtoOAuthClient(httpclient.NewHttpClient(transport), resolver, option)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
 func TestStartAuthorization(t *testing.T) {
 	const (
 		handle    = "Alice.Example.COM"
@@ -127,60 +180,25 @@ func TestStartAuthorization(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			metadata, key := testClientCredentials(t)
 			store := &recordingTransactionStore{saveErr: tt.saveErr}
-			resolver := txtResolverFunc(func(_ context.Context, name string) ([]string, error) {
-				if name != "_atproto.alice.example.com." {
-					t.Fatalf("unexpected TXT lookup: %s", name)
-				}
-				return []string{"did=" + did}, nil
-			})
 			var parCalls int
 			var form url.Values
 			var proof string
-			transport := roundTripFunc(func(req *http.Request) (*http.Response, error) {
-				var body string
-				switch req.URL.String() {
-				case "https://alice.example.com/.well-known/atproto-did":
-					return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody}, nil
-				case "https://alice.example.com/.well-known/did.json":
-					body = `{
-						"id":"did:web:alice.example.com", "alsoKnownAs":["at://alice.example.com"],
-						"service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.example"}]
-					}`
-				case "https://pds.example/.well-known/oauth-protected-resource":
-					body = `{"resource":"https://pds.example","authorization_servers":["https://issuer.example"]}`
-				case issuer + "/.well-known/oauth-authorization-server":
-					body = tt.server
-				case "https://auth.example/par":
-					defer req.Body.Close()
-					if parCalls >= len(tt.par) {
-						t.Fatal("unexpected extra PAR request")
-					}
-					reply := tt.par[parCalls]
-					parCalls++
-					if req.Method != http.MethodPost || store.saves != 0 {
-						t.Fatalf("PAR method = %s, prior saves = %d", req.Method, store.saves)
-					}
-					if err := req.ParseForm(); err != nil {
-						t.Fatal(err)
-					}
-					form, proof = req.PostForm, req.Header.Get("DPoP")
-					if reply.err != nil {
-						return nil, reply.err
-					}
-					return dpopResponse(reply.status, reply.nonce, io.NopCloser(strings.NewReader(reply.body))), nil
-				default:
-					t.Fatalf("unexpected request to %s", req.URL)
+			par := func(req *http.Request) (*http.Response, error) {
+				if parCalls >= len(tt.par) {
+					t.Fatal("unexpected extra PAR request")
 				}
-				return &http.Response{
-					StatusCode: http.StatusOK,
-					Header:     http.Header{"Content-Type": {"application/json"}},
-					Body:       io.NopCloser(strings.NewReader(body)),
-				}, nil
-			})
-			client, err := NewATProtoOAuthClient(httpclient.NewHttpClient(transport), resolver, WithAuthorization(metadata, key, store))
-			if err != nil {
-				t.Fatal(err)
+				reply := tt.par[parCalls]
+				parCalls++
+				if req.Method != http.MethodPost || store.saves != 0 {
+					t.Fatalf("PAR method = %s, prior saves = %d", req.Method, store.saves)
+				}
+				form, proof = req.PostForm, req.Header.Get("DPoP")
+				if reply.err != nil {
+					return nil, reply.err
+				}
+				return dpopResponse(reply.status, reply.nonce, io.NopCloser(strings.NewReader(reply.body))), nil
 			}
+			client := newAuthorizationTestClient(t, tt.server, par, WithAuthorization(metadata, key, store))
 			start := time.Now()
 			redirect, err := client.StartAuthorization(t.Context(), handle, scope, sessionID)
 			end := time.Now()
@@ -240,6 +258,75 @@ func TestStartAuthorization(t *testing.T) {
 			if nonce, err := tx.DPoPNonces().Get("https://auth.example/token"); err != nil || nonce != "latest" {
 				t.Errorf("saved DPoP nonce = (%q, %v), want latest", nonce, err)
 			}
+		})
+	}
+}
+
+func TestStartAuthorizationPARDeadline(t *testing.T) {
+	const (
+		parLatency  = time.Second
+		parLifetime = 5 * time.Second
+	)
+	for _, tt := range []struct {
+		name          string
+		bodyDelay     time.Duration
+		ackDelay      time.Duration
+		callerTimeout time.Duration
+		wantURL       bool
+	}{
+		{"before expiry", 0, 4 * time.Second, time.Minute, true},
+		{"at expiry", 0, 5 * time.Second, time.Minute, false},
+		{"after expiry", 0, 7 * time.Second, time.Minute, false},
+		{"slow PAR body", 3 * time.Second, 3 * time.Second, time.Minute, false},
+		{"expired before Save", 5 * time.Second, 0, time.Minute, false},
+		{"earlier caller deadline", 0, time.Second, 2 * time.Second, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				metadata, key := testClientCredentials(t)
+				store := &recordingTransactionStore{ackDelay: tt.ackDelay}
+				server := authorizationServerMetadataJSON("https://issuer.example")
+				var state string
+				par := func(req *http.Request) (*http.Response, error) {
+					state = req.PostForm.Get("state")
+					time.Sleep(parLatency)
+					const body = `{"request_uri":"urn:example:short","expires_in":5}`
+					reader, writer := io.Pipe()
+					time.AfterFunc(tt.bodyDelay, func() {
+						defer writer.Close()
+						if _, err := io.WriteString(writer, body); err != nil {
+							t.Error(err)
+						}
+					})
+					return dpopResponse(http.StatusCreated, "latest", reader), nil
+				}
+				client := newAuthorizationTestClient(t, server, par, WithAuthorization(metadata, key, store))
+				start := time.Now()
+				ctx, cancel := context.WithTimeout(t.Context(), tt.callerTimeout)
+				defer cancel()
+				redirect, err := client.StartAuthorization(ctx, "alice.example.com", "atproto", "browser")
+				if tt.wantURL {
+					if err != nil || redirect == "" {
+						t.Fatalf("expected a usable redirect, got error %v", err)
+					}
+				} else if redirect != "" || !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("got URL %t, error %v; want no URL and deadline exceeded", redirect != "", err)
+				}
+				if tt.bodyDelay >= parLifetime {
+					if store.saves != 0 {
+						t.Error("attempted to persist an already-expired request URI")
+					}
+					return
+				}
+				wantDeadline := start.Add(min(tt.callerTimeout, parLatency+parLifetime))
+				if !store.saveDeadline.Equal(wantDeadline) {
+					t.Fatalf("Save deadline = %v, want %v", store.saveDeadline, wantDeadline)
+				}
+				tx, err := store.Take(t.Context(), "browser", state)
+				if err != nil || !tx.ExpiresAt.Equal(start.Add(10*time.Minute)) {
+					t.Fatalf("persistence deadline changed the ten-minute callback lifetime: %v", err)
+				}
+			})
 		})
 	}
 }

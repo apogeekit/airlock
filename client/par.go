@@ -18,6 +18,11 @@ const (
 	maxPARResponseSize     = 64 << 10 // 64 KiB
 )
 
+type parResult struct {
+	model.PARResponse
+	receivedAt time.Time
+}
+
 func buildPARRequestFactory(
 	transaction *model.AuthorizationTransaction,
 	signingKey *ecdsa.PrivateKey,
@@ -59,7 +64,7 @@ func (c *atProtoOAuthClient) pushAuthorizationRequest(
 	transaction *model.AuthorizationTransaction,
 	signingKey *ecdsa.PrivateKey,
 	loginHint string,
-) (*model.PARResponse, error) {
+) (*parResult, error) {
 	if transaction == nil {
 		return nil, errors.New("push authorization request: transaction is required")
 	}
@@ -83,9 +88,15 @@ func (c *atProtoOAuthClient) pushAuthorizationRequest(
 	if resp.StatusCode != http.StatusCreated {
 		return nil, fmt.Errorf("push authorization request: unexpected HTTP status %d", resp.StatusCode)
 	}
+	// Time spent reading the body counts against the request URI's lifetime.
+	receivedAt := time.Now()
 	data, err := readJSONResponseBody(resp, maxPARResponseSize)
 	if err != nil {
 		return nil, fmt.Errorf("push authorization request: %w", err)
 	}
-	return model.ParsePARResponse(data)
+	par, err := model.ParsePARResponse(data)
+	if err != nil {
+		return nil, err
+	}
+	return &parResult{PARResponse: *par, receivedAt: receivedAt}, nil
 }

@@ -117,6 +117,16 @@ func (m ClientMetadata) ValidateForAuthorization(signingKey *ecdsa.PrivateKey) e
 	if err := validateClientScope(m.Scope); err != nil {
 		return err
 	}
+	switch {
+	case !m.DPoPBoundAccessTokens:
+		return errors.New("dpop_bound_access_tokens must be true")
+	case m.TokenEndpointAuthMethod != "private_key_jwt":
+		return errors.New(`token_endpoint_auth_method must be "private_key_jwt"`)
+	case !slices.Contains(m.GrantTypes, "authorization_code"):
+		return errors.New(`grant_types must include "authorization_code"`)
+	case !slices.Contains(m.ResponseTypes, "code"):
+		return errors.New(`response_types must include "code"`)
+	}
 	if err := validateES256Key(signingKey); err != nil {
 		return fmt.Errorf("invalid client signing key: %w", err)
 	}

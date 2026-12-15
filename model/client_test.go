@@ -144,6 +144,48 @@ func TestNewClientMetadata(t *testing.T) {
 	})
 }
 
+func TestClientMetadataValidateForAuthorization(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey, err := key.PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata, err := NewClientMetadata(publicKey, ClientConfig{
+		BaseURL: "https://backend.example",
+		Scope:   "atproto",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The required values need not be first or the only ones advertised.
+	metadata.GrantTypes = []string{"refresh_token", "authorization_code"}
+	metadata.ResponseTypes = []string{"other", "code"}
+	if err := metadata.ValidateForAuthorization(key); err != nil {
+		t.Fatalf("valid metadata rejected: %v", err)
+	}
+
+	for _, tt := range []struct {
+		field  string
+		change func(*ClientMetadata)
+	}{
+		{"dpop_bound_access_tokens", func(m *ClientMetadata) { m.DPoPBoundAccessTokens = false }},
+		{"token_endpoint_auth_method", func(m *ClientMetadata) { m.TokenEndpointAuthMethod = "none" }},
+		{"grant_types", func(m *ClientMetadata) { m.GrantTypes = []string{"refresh_token"} }},
+		{"response_types", func(m *ClientMetadata) { m.ResponseTypes = []string{"token"} }},
+	} {
+		t.Run(tt.field, func(t *testing.T) {
+			invalid := *metadata
+			tt.change(&invalid)
+			if err := invalid.ValidateForAuthorization(key); err == nil || !strings.Contains(err.Error(), tt.field) {
+				t.Fatalf("ValidateForAuthorization = %v, want an error for %s", err, tt.field)
+			}
+		})
+	}
+}
+
 func TestNewClientMetadataBaseURL(t *testing.T) {
 	key, err := getSigningKey()
 	if err != nil {

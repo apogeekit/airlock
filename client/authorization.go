@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/apogeekit/airlock/commons"
 	"github.com/apogeekit/airlock/model"
@@ -90,15 +91,33 @@ func (c *atProtoOAuthClient) StartAuthorization(
 		return "", fmt.Errorf("start authorization: %w", err)
 	}
 
-	// Save only after PAR has populated the signing key ID and DPoP nonces.
-	if err := c.transactionStore.Save(ctx, sessionID, transaction); err != nil {
+	// RFC 9126 §2.2 limits use of the request URI, not the callback lifetime.
+	parDeadline := par.receivedAt.Add(time.Duration(par.ExpiresIn) * time.Second)
+	saveCtx, cancel := context.WithDeadline(ctx, parDeadline)
+	defer cancel()
+	if err := checkRedirectDeadline(saveCtx); err != nil {
+		return "", err
+	}
+	if err := c.transactionStore.Save(saveCtx, sessionID, transaction); err != nil {
 		var storageErr *model.StorageError
 		if !errors.As(err, &storageErr) {
 			err = &model.StorageError{Cause: err}
 		}
 		return "", fmt.Errorf("start authorization: save transaction: %w", err)
 	}
+	if err := checkRedirectDeadline(saveCtx); err != nil {
+		return "", err
+	}
 	return redirectURL, nil
+}
+
+// A store can report success after the PAR or caller deadline but before the
+// context's timer fires. Check the effective deadline as well as cancellation.
+func checkRedirectDeadline(ctx context.Context) error {
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return fmt.Errorf("start authorization: redirect deadline reached: %w", context.DeadlineExceeded)
+	}
+	return ctx.Err()
 }
 
 func (c *atProtoOAuthClient) fetchAuthorizationServerMetadata(
