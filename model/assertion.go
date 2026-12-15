@@ -45,7 +45,7 @@ func (t *AuthorizationTransaction) SignClientAssertion(key *ecdsa.PrivateKey, no
 }
 
 func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID string, now time.Time) (assertion, kid string, err error) {
-	if err := validateConfidentialClientID(clientID); err != nil {
+	if err := ValidateConfidentialClientID(clientID); err != nil {
 		return "", "", fmt.Errorf("client assertion: invalid client ID: %w", err)
 	}
 	if err := ValidateAuthorizationServerOrigin(issuer); err != nil {

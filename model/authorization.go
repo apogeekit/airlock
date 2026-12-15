@@ -62,7 +62,7 @@ func (m AuthorizationServerMetadata) validate() error {
 		{"token_endpoint", m.TokenEndpoint},
 		{"pushed_authorization_request_endpoint", m.PushedAuthorizationRequestEndpoint},
 	} {
-		if _, err := parseOAuthHTTPSURL(endpoint.url); err != nil {
+		if _, err := ParseOAuthHTTPSURL(endpoint.url); err != nil {
 			return fmt.Errorf("invalid %s: %w", endpoint.field, err)
 		}
 	}
@@ -109,7 +109,7 @@ func (m AuthorizationServerMetadata) validate() error {
 // ValidateAuthorizationServerOrigin checks the HTTPS origin used as an AT
 // Protocol OAuth issuer.
 func ValidateAuthorizationServerOrigin(raw string) error {
-	origin, err := parseOAuthHTTPSURL(raw)
+	origin, err := ParseOAuthHTTPSURL(raw)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,8 @@ func ValidateAuthorizationServerOrigin(raw string) error {
 	return nil
 }
 
-func parseOAuthHTTPSURL(raw string) (*url.URL, error) {
+// ParseOAuthHTTPSURL parses an absolute HTTPS URL without credentials or a fragment.
+func ParseOAuthHTTPSURL(raw string) (*url.URL, error) {
 	if strings.Contains(raw, "#") {
 		return nil, fmt.Errorf("must not contain a fragment")
 	}

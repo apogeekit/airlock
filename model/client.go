@@ -56,7 +56,7 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 	}
 	baseURL := strings.TrimRight(config.BaseURL, "/")
 	clientID := baseURL + "/oauth/client-metadata.json"
-	if err := validateConfidentialClientID(clientID); err != nil {
+	if err := ValidateConfidentialClientID(clientID); err != nil {
 		return nil, fmt.Errorf("client metadata: invalid base URL: %w", err)
 	}
 
@@ -79,8 +79,9 @@ func NewClientMetadata(publicKeySEC1 []byte, config ClientConfig) (*ClientMetada
 	}, nil
 }
 
-func validateConfidentialClientID(raw string) error {
-	u, err := parseOAuthHTTPSURL(raw)
+// ValidateConfidentialClientID checks the client metadata URL used by a confidential client.
+func ValidateConfidentialClientID(raw string) error {
+	u, err := ParseOAuthHTTPSURL(raw)
 	if err != nil {
 		return err
 	}
