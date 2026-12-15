@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -21,6 +22,21 @@ func TestParseTokenResponse(t *testing.T) {
 	}
 }
 
+func TestParseTokenResponseWithLifetime(t *testing.T) {
+	const data = `{
+		"access_token":"example-access-token", "refresh_token":"example-refresh-token",
+		"token_type":"DPoP", "expires_in":%d, "scope":"atproto transition:generic",
+		"sub":"did:plc:ewvi7nxzyoun6zhxrhs64oiz"
+	}`
+	for _, seconds := range []int64{1, 3600, 9_223_372_036} {
+		got, err := ParseTokenResponse([]byte(fmt.Sprintf(data, seconds)))
+		if err != nil || got == nil || got.ExpiresIn == nil || *got.ExpiresIn != seconds ||
+			got.RefreshToken != "example-refresh-token" || got.Scope != "atproto transition:generic" {
+			t.Errorf("expected granted scopes, refresh token and %d-second lifetime, got error %v", seconds, err)
+		}
+	}
+}
+
 func TestParseTokenResponseInvalid(t *testing.T) {
 	const valid = `{"access_token":"sensitive","token_type":"DPoP","scope":"atproto","sub":"did:web:alice.example"}`
 	for _, tt := range []struct {
@@ -32,11 +48,18 @@ func TestParseTokenResponseInvalid(t *testing.T) {
 		{"empty access token", "sensitive", ""},
 		{"control in access token", "sensitive", `sensitive\n`},
 		{"duplicate token", "}", `,"access_\u0074oken":"other"}`},
+		{"missing token type", "token_type", "TOKEN_TYPE"},
 		{"bearer token", "DPoP", "Bearer"},
+		{"empty refresh token", "}", `,"refresh_token":""}`},
 		{"invalid refresh token", "}", `,"refresh_token":null}`},
+		{"null lifetime", "}", `,"expires_in":null}`},
+		{"string lifetime", "}", `,"expires_in":"3600"}`},
 		{"zero lifetime", "}", `,"expires_in":0}`},
+		{"negative lifetime", "}", `,"expires_in":-1}`},
 		{"fractional lifetime", "}", `,"expires_in":1.5}`},
 		{"lifetime overflow", "}", `,"expires_in":9223372037}`},
+		{"duplicate lifetime", "}", `,"expires_in":1,"expires_in":2}`},
+		{"missing scope", `"scope"`, `"SCOPE"`},
 		{"missing atproto scope", "atproto", "not-atproto"},
 		{"missing subject", `"sub"`, `"SUB"`},
 		{"invalid DID", "did:web:alice.example", "sensitive-subject"},

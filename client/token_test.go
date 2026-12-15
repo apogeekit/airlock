@@ -105,12 +105,16 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := model.TokenResponse{
-		AccessToken: "sensitive-access", TokenType: "DPoP", ExpiresIn: 3600,
+	// The account granted only atproto, not the requested transition:generic.
+	want := &model.TokenResponse{
+		AccessToken: "sensitive-access", TokenType: "DPoP", ExpiresIn: new(int64(3600)),
 		RefreshToken: "sensitive-refresh", Scope: "atproto", Subject: tx.AuthorizationContext.Identity.DID,
 	}
-	if got == nil || *got != want || attempts != 2 || !final.closed {
+	if !reflect.DeepEqual(got, want) || attempts != 2 || !final.closed {
 		t.Fatalf("expected the complete response after one retry; attempts = %d, closed = %t", attempts, final.closed)
+	}
+	if tx.Scope != "atproto transition:generic" {
+		t.Error("exchange overwrote the originally requested scopes")
 	}
 	if nonce, err := nonces.Get(tokenEndpoint); err != nil || nonce != "latest" {
 		t.Fatal("final nonce was not saved in the original transaction's store")
@@ -148,6 +152,7 @@ func TestExchangeAuthorizationCodeResponseErrors(t *testing.T) {
 		{"oversized", 200, "application/json", strings.NewReader(tokenResponseJSON + strings.Repeat(" ", maxTokenResponseSize)), "exceeds"},
 		{"invalid JSON", 200, "application/json", strings.NewReader(tokenResponseJSON + `{}`), "token response"},
 		{"wrong account", 200, "application/json", strings.NewReader(strings.Replace(tokenResponseJSON, "alice", "bob", 1)), "subject"},
+		{"account differs in case", 200, "application/json", strings.NewReader(strings.Replace(tokenResponseJSON, "alice", "Alice", 1)), "subject"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			body := &trackedMetadataBody{Reader: tt.body}

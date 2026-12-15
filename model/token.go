@@ -13,11 +13,11 @@ import (
 // TokenResponse is a successful AT Protocol OAuth token response.
 type TokenResponse struct {
 	AccessToken  string `json:"access_token"`
-	TokenType    string `json:"token_type"`
-	ExpiresIn    int64  `json:"expires_in,omitempty"` // Seconds, or zero if not supplied.
 	RefreshToken string `json:"refresh_token,omitempty"`
-	Scope        string `json:"scope"`
-	Subject      string `json:"sub"` // Account DID.
+	TokenType    string `json:"token_type"`
+	ExpiresIn    *int64 `json:"expires_in,omitempty"` // Lifetime in seconds, or nil if omitted.
+	Scope        string `json:"scope"`                // Granted scopes, which may be fewer than requested.
+	Subject      string `json:"sub"`                  // Account DID.
 }
 
 // ParseTokenResponse validates a DPoP token response without exposing credentials
@@ -39,9 +39,11 @@ func ParseTokenResponse(data []byte) (*TokenResponse, error) {
 	}
 	if raw, ok := fields["expires_in"]; ok {
 		const maxSeconds = math.MaxInt64 / int64(time.Second)
-		if json.Unmarshal(raw, &response.ExpiresIn) != nil || response.ExpiresIn <= 0 || response.ExpiresIn > maxSeconds {
+		var seconds int64
+		if json.Unmarshal(raw, &seconds) != nil || seconds <= 0 || seconds > maxSeconds {
 			return nil, errors.New("token response: invalid expires_in")
 		}
+		response.ExpiresIn = &seconds
 	}
 	if json.Unmarshal(fields["scope"], &response.Scope) != nil || validateClientScope(response.Scope) != nil {
 		return nil, errors.New("token response: invalid scope or missing atproto")
