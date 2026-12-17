@@ -30,7 +30,10 @@ func (c *atProtoOAuthClient) CompleteAuthorization(
 	if err != nil {
 		return nil, err
 	}
-	return model.NewSession(transaction, tokens, time.Now())
+	if transaction.IsExpired(time.Now()) {
+		return nil, model.ErrLoginNotFound
+	}
+	return model.NewSession(transaction, tokens.TokenResponse, tokens.receivedAt)
 }
 
 // consumeAuthorizationCallback binds a parsed callback to its initiating session.

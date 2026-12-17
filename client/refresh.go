@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"time"
 
 	"github.com/apogeekit/airlock/model"
 )
@@ -38,19 +37,25 @@ func (c *atProtoOAuthClient) refreshSession(ctx context.Context, session *model.
 	build := buildRefreshRequestFactory(session, c.signingKey)
 	resp, err := c.sendDPoPRequest(ctx, session.DPoPKey(), session.DPoPNonces(), "", build)
 	if err != nil {
-		var failure *requestFailure
-		if errors.As(err, &failure) && failure.uncertain {
-			return nil, fmt.Errorf("%w: %w", model.ErrRefreshUncertain, err)
-		}
-		return nil, fmt.Errorf("refresh session: %w", err)
+		return nil, refreshError(err)
 	}
-	receivedAt := time.Now()
 	tokens, err := readTokenResponse(resp)
 	if err != nil {
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return nil, fmt.Errorf("%w: %w", model.ErrRefreshUncertain, err)
 		}
-		return nil, fmt.Errorf("refresh session: %w", err)
+		return nil, refreshError(err)
 	}
-	return session.WithTokens(tokens, receivedAt)
+	return session.WithTokens(tokens.TokenResponse, tokens.receivedAt)
+}
+
+func refreshError(err error) error {
+	var failure *requestFailure
+	var endpoint *model.TokenEndpointError
+	// A gateway can lose the response after the upstream rotated the token.
+	if (errors.As(err, &failure) && failure.uncertain) ||
+		(errors.As(err, &endpoint) && (endpoint.StatusCode == http.StatusBadGateway || endpoint.StatusCode == http.StatusGatewayTimeout)) {
+		return fmt.Errorf("%w: %w", model.ErrRefreshUncertain, err)
+	}
+	return fmt.Errorf("refresh session: %w", err)
 }

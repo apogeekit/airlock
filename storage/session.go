@@ -21,7 +21,8 @@ var ErrSessionChanged = errors.New("session changed during refresh")
 // support concurrent use, preserve DPoP keys and per-origin nonces, and
 // report backend failures as *model.StorageError.
 type SessionStore interface {
-	// Save creates or replaces an independent snapshot for a non-blank ID.
+	// Save creates or replaces a login. For an existing login, only Refresh
+	// may replace credentials in a RefreshableSessionStore.
 	Save(ctx context.Context, sessionID string, session *model.Session) error
 
 	// Get returns a copy or ErrSessionNotFound. Token expiry does not end the session.
@@ -57,13 +58,14 @@ type MemorySessionStore struct {
 }
 
 type storedSession struct {
-	snapshot  *model.Session
-	lastSpent [sha256.Size]byte
-	uncertain bool
+	snapshot   *model.Session
+	refreshErr error
 }
 
-func (s storedSession) spent(token string) bool {
-	return token != "" && s.lastSpent != [sha256.Size]byte{} && s.lastSpent == sha256.Sum256([]byte(token))
+func sameCredentials(a, b *model.Session) bool {
+	return a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken &&
+		a.AccessTokenExpiresAt.Equal(b.AccessTokenExpiresAt) &&
+		a.AccessTokenLifetime == b.AccessTokenLifetime && a.Scope == b.Scope
 }
 
 type sessionRefresh struct {
@@ -82,7 +84,7 @@ func sessionKey(sessionID string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(sessionID))
 }
 
-// Save stores an independent snapshot, including the session's DPoP state.
+// Save accepts metadata and nonce updates, but not same-login token changes.
 func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session *model.Session) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return errors.New("save session: session ID is required")
@@ -105,14 +107,10 @@ func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session
 		s.sessions = make(map[[sha256.Size]byte]storedSession)
 	}
 	entry := s.sessions[key]
-	if !snapshot.SameLogin(entry.snapshot) {
-		entry = storedSession{}
-	} else if entry.spent(snapshot.RefreshToken) {
+	if snapshot.SameLogin(entry.snapshot) && (entry.refreshErr != nil || !sameCredentials(snapshot, entry.snapshot)) {
 		return ErrSessionChanged
 	}
-	entry.snapshot = snapshot
-	entry.uncertain = false
-	s.sessions[key] = entry
+	s.sessions[key] = storedSession{snapshot: snapshot}
 	return nil
 }
 
@@ -128,7 +126,7 @@ func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*model.
 	if entry.snapshot == nil {
 		return nil, ErrSessionNotFound
 	}
-	if entry.uncertain {
+	if entry.refreshErr == model.ErrRefreshUncertain {
 		return nil, model.ErrRefreshUncertain
 	}
 	return entry.snapshot.Clone()
@@ -167,11 +165,11 @@ func (s *MemorySessionStore) Refresh(ctx context.Context, sessionID string, expe
 			s.mu.Unlock()
 			return ErrSessionNotFound
 		}
-		if entry.uncertain {
+		if entry.refreshErr != nil {
 			s.mu.Unlock()
-			return model.ErrRefreshUncertain
+			return entry.refreshErr
 		}
-		if !expected.SameLogin(current) || entry.spent(current.RefreshToken) {
+		if !expected.SameLogin(current) {
 			s.mu.Unlock()
 			return ErrSessionChanged
 		}
@@ -232,16 +230,20 @@ func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, original, next
 
 	var storageErr *model.StorageError
 	uncertain := errors.Is(err, model.ErrRefreshUncertain) || errors.As(err, &storageErr)
-	rotated := next != nil && original.RefreshToken != next.RefreshToken
-	if (rotated || rejected || uncertain) && original.SameLogin(entry.snapshot) {
-		// A competing Save may have retained the consumed token.
-		entry.lastSpent = sha256.Sum256([]byte(original.RefreshToken))
-		entry.uncertain = uncertain && entry.snapshot.RefreshToken == original.RefreshToken
-	}
 	if entry.snapshot != original {
-		err = ErrSessionChanged
+		// A concurrent Save can retain the token the server just consumed.
+		if !original.SameLogin(entry.snapshot) || entry.snapshot.RefreshToken != original.RefreshToken {
+			return ErrSessionChanged
+		}
+		if rejected || (next != nil && next.RefreshToken != original.RefreshToken) {
+			entry.refreshErr = ErrSessionChanged
+		}
+		err = errors.Join(ErrSessionChanged, err)
 	} else if err == nil && next != nil {
 		entry.snapshot = next
+	}
+	if uncertain {
+		entry.refreshErr = model.ErrRefreshUncertain
 	}
 	s.sessions[key] = entry
 	return err

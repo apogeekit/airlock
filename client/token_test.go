@@ -126,7 +126,7 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 		AccessToken: "sensitive-access", TokenType: "DPoP", ExpiresIn: new(int64(3600)),
 		RefreshToken: "sensitive-refresh", Scope: "atproto", Subject: tx.AuthorizationContext.Identity.DID,
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(got.TokenResponse, want) {
 		t.Fatal("expected the complete token response after one retry")
 	}
 	if tx.Scope != "atproto transition:generic" {

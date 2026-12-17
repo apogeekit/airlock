@@ -91,6 +91,49 @@ func TestCompleteAuthorization(t *testing.T) {
 	}
 }
 
+func TestCompleteAuthorizationCountsBodyReadAgainstTokenLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tx := testTokenTransaction(t)
+		var receivedAt time.Time
+		client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			req.Body.Close()
+			time.Sleep(time.Second)
+			receivedAt = time.Now()
+			reader, writer := io.Pipe()
+			go func() {
+				defer writer.Close()
+				time.Sleep(2 * time.Second)
+				io.WriteString(writer, tokenResponseJSON)
+			}()
+			return dpopResponse(http.StatusOK, "latest", reader), nil
+		}))
+		client.signingKey = testDPoPKey(t)
+		client.transactionStore = storage.NewMemoryTransactionStore()
+		if err := client.transactionStore.Save(t.Context(), "browser", tx); err != nil {
+			t.Fatal(err)
+		}
+		query := url.Values{"state": {tx.State}, "iss": {tx.AuthorizationContext.AuthorizationServer.Issuer}, "code": {"code"}}
+		got, err := client.CompleteAuthorization(t.Context(), query.Encode(), "browser")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := receivedAt.Add(time.Hour); !got.AccessTokenExpiresAt.Equal(want) || got.AccessTokenLifetime != time.Hour {
+			t.Errorf("expiry = %v, want %v from receipt of headers", got.AccessTokenExpiresAt, want)
+		}
+
+		// The login must still be valid when the body finishes, not just at receipt.
+		short := testTokenTransaction(t)
+		short.ExpiresAt = time.Now().Add(2 * time.Second)
+		if err := client.transactionStore.Save(t.Context(), "browser", short); err != nil {
+			t.Fatal(err)
+		}
+		query.Set("state", short.State)
+		if got, err := client.CompleteAuthorization(t.Context(), query.Encode(), "browser"); got != nil || !errors.Is(err, model.ErrLoginNotFound) {
+			t.Errorf("login expired during token read: got session %t, error %v", got != nil, err)
+		}
+	})
+}
+
 func TestCompleteAuthorizationConcurrentCallbacks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()

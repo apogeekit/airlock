@@ -71,6 +71,9 @@ func SignDPoPProof(
 	}) {
 		return "", errors.New("DPoP proof: invalid HTTP method")
 	}
+	if accessToken != "" && !ValidDPoPAccessToken(accessToken) {
+		return "", errors.New("DPoP proof: invalid access token")
+	}
 	targetURI, err := BuildDPoPTargetURI(targetURL)
 	if err != nil {
 		return "", err

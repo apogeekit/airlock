@@ -120,7 +120,7 @@ func (c *atProtoOAuthClient) loadSession(ctx context.Context, sessionID string) 
 	if c.signingKey == nil || session.ClientSigningKeyID == "" || session.ClientSigningKeyID != c.signingKeyID {
 		return nil, requireLogin(model.ErrSigningKeyUnavailable)
 	}
-	if session.AccessToken == "" || session.DPoPKey() == nil || session.DPoPNonces() == nil {
+	if !model.ValidDPoPAccessToken(session.AccessToken) || session.DPoPKey() == nil || session.DPoPNonces() == nil {
 		return nil, requireLogin(errors.New("incomplete stored session"))
 	}
 	return session, nil

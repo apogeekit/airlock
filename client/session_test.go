@@ -72,12 +72,19 @@ func TestGetSessionRechecksAfterLock(t *testing.T) {
 			}
 			save(session)
 			store.before = func() {
-				session.AccessToken, session.RefreshToken = "new-access", "new-refresh"
-				session.AccessTokenExpiresAt = time.Now().Add(time.Hour)
 				if change == "different account" {
 					session.AuthorizationContext.Identity.DID = "did:web:bob.example.com"
+					save(session)
+					return
 				}
-				save(session)
+				err := store.MemorySessionStore.Refresh(ctx, "id", session, func(_ context.Context, current *model.Session) (*model.Session, error) {
+					current.AccessToken, current.RefreshToken = "new-access", "new-refresh"
+					current.AccessTokenExpiresAt = time.Now().Add(time.Hour)
+					return current, nil
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			if change == "new login after commit" {
 				store.after = func() {
@@ -129,6 +136,7 @@ func TestGetSessionRefreshPolicy(t *testing.T) {
 		t.Errorf("canceled retrieval: %v", err)
 	}
 	for _, deadline := range []time.Time{{}, time.Now().Add(15 * time.Second)} {
+		session := testRefreshSession(t, key)
 		session.AccessTokenExpiresAt = deadline
 		if err := store.Save(ctx, "id", session); err != nil {
 			t.Fatal(err)
@@ -137,17 +145,15 @@ func TestGetSessionRefreshPolicy(t *testing.T) {
 			t.Fatalf("unexpected early refresh: %v", err)
 		}
 	}
-	session.AccessTokenExpiresAt = time.Now()
-	token := session.RefreshToken
-	session.RefreshToken = ""
-	if err := store.Save(ctx, "id", session); err != nil {
+	noRefresh := testRefreshSession(t, key)
+	noRefresh.RefreshToken = ""
+	if err := store.Save(ctx, "id", noRefresh); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrSessionExpired) ||
 		!errors.Is(err, model.ErrReauthenticationRequired) || calls != 0 {
 		t.Errorf("expired session without a refresh token: %v", err)
 	}
-	session.RefreshToken = token
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +162,7 @@ func TestGetSessionRefreshPolicy(t *testing.T) {
 	}
 	for range 2 {
 		got, err := client.GetSession(ctx, "id")
-		if err != nil || got.AccessToken != "new" || got.RefreshToken != token || !got.AccessTokenExpiresAt.IsZero() || calls != 2 {
+		if err != nil || got.AccessToken != "new" || got.RefreshToken != session.RefreshToken || !got.AccessTokenExpiresAt.IsZero() || calls != 2 {
 			t.Fatalf("expected a single successful refresh without rotation: %v", err)
 		}
 	}
@@ -343,8 +349,8 @@ func TestGetSessionDoesNotUndoConcurrentWrites(t *testing.T) {
 					if err := client.DeleteSession(ctx, "id"); err != nil {
 						t.Fatal(err)
 					}
-				} else {
-					session.AccessToken = "newer-session"
+				} else if err := session.DPoPNonces().Set(tokenEndpoint, "newer-nonce"); err != nil {
+					t.Fatal(err)
 				}
 				want := storage.ErrSessionNotFound
 				if action != "logout" {
@@ -369,6 +375,8 @@ func TestGetSessionDoesNotUndoConcurrentWrites(t *testing.T) {
 					}
 				} else if err != nil || stored.AccessToken != session.AccessToken || stored.RefreshToken != session.RefreshToken {
 					t.Error("refresh overwrote a newer session")
+				} else if nonce, _ := stored.DPoPNonces().Get(tokenEndpoint); action == "replace" && nonce != "newer-nonce" {
+					t.Error("refresh overwrote a newer nonce")
 				}
 			})
 		})
@@ -501,6 +509,62 @@ func TestGetSessionFailedRefresh(t *testing.T) {
 	}
 }
 
+func TestGetSessionGatewayFailureBlocksReplay(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		nonce  string
+		save   bool
+	}{
+		{"502", http.StatusBadGateway, "", false},
+		{"504", http.StatusGatewayTimeout, "", false},
+		{"502 with nonce", http.StatusBadGateway, "nonce", false},
+		{"504 with nonce", http.StatusGatewayTimeout, "nonce", false},
+		{"504 during nonce update", http.StatusGatewayTimeout, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			metadata, key := testClientCredentials(t)
+			store := storage.NewMemorySessionStore()
+			session := testRefreshSession(t, key)
+			if err := store.Save(ctx, "id", session); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			transport := func(req *http.Request) (*http.Response, error) {
+				req.Body.Close()
+				calls.Add(1)
+				if tc.save {
+					if err := session.DPoPNonces().Set(tokenEndpoint, "updated"); err != nil {
+						return nil, err
+					}
+					if err := store.Save(ctx, "id", session); err != nil {
+						return nil, err
+					}
+				}
+				return dpopResponse(tc.status, tc.nonce, io.NopCloser(strings.NewReader("upstream response lost"))), nil
+			}
+			options := []ClientOption{WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store)}
+			client := sessionClient(t, transport, options...)
+			got, err := client.GetSession(ctx, "id")
+			var endpoint *model.TokenEndpointError
+			if got != nil || !errors.Is(err, model.ErrRefreshUncertain) || !errors.As(err, &endpoint) || endpoint.StatusCode != tc.status {
+				t.Errorf("expected uncertain gateway failure, got %v", err)
+			}
+			if tc.save && !errors.Is(err, storage.ErrSessionChanged) {
+				t.Error("lost the concurrent write conflict")
+			}
+			if err := store.Save(ctx, "id", session); !errors.Is(err, storage.ErrSessionChanged) {
+				t.Errorf("stale Save after gateway failure: %v", err)
+			}
+			other := sessionClient(t, transport, options...)
+			if got, err := other.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrRefreshUncertain) || calls.Load() != 1 {
+				t.Errorf("subsequent GetSession: requests %d, error %v", calls.Load(), err)
+			}
+		})
+	}
+}
+
 func TestGetSessionTransientFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -548,11 +612,12 @@ func TestGetSessionInvalidGrantDoesNotDeleteNewerRevision(t *testing.T) {
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
+	newLogin := testRefreshSession(t, key)
+	newLogin.AccessToken, newLogin.RefreshToken = "newer", "other-refresh"
+	newLogin.AccessTokenExpiresAt = time.Now().Add(time.Hour)
 	client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
 		req.Body.Close()
-		session.AccessToken, session.RefreshToken = "newer", "other-refresh"
-		session.AccessTokenExpiresAt = time.Now().Add(time.Hour)
-		if err := store.Save(ctx, "id", session); err != nil {
+		if err := store.Save(ctx, "id", newLogin); err != nil {
 			return nil, err
 		}
 		return dpopResponse(400, "nonce", io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))), nil
@@ -606,8 +671,7 @@ func TestSessionStoreWithoutRefreshCoordination(t *testing.T) {
 	if got, err := client.GetSession(ctx, "id"); err != nil || got.AccessToken != session.AccessToken {
 		t.Errorf("expected a usable access token: %v", err)
 	}
-	session.AccessTokenExpiresAt = time.Now()
-	if err := store.Save(ctx, "id", session); err != nil {
+	if err := store.Save(ctx, "id", testRefreshSession(t, key)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrReauthenticationRequired) {

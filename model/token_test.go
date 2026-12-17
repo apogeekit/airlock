@@ -37,6 +37,16 @@ func TestParseTokenResponseWithLifetime(t *testing.T) {
 	}
 }
 
+func TestParseTokenResponseToken68(t *testing.T) {
+	const data = `{"access_token":"%s","refresh_token":"opaque!#$&=token","token_type":"DPoP","scope":"atproto","sub":"did:web:alice.example"}`
+	for _, token := range []string{"A", "aZ09-._~+/", "padded=", "more===", "a.b.c"} {
+		got, err := ParseTokenResponse([]byte(fmt.Sprintf(data, token)))
+		if err != nil || got.AccessToken != token || got.RefreshToken != "opaque!#$&=token" {
+			t.Errorf("expected token68 access token and opaque refresh token: %v", err)
+		}
+	}
+}
+
 func TestParseTokenResponseInvalid(t *testing.T) {
 	const valid = `{"access_token":"sensitive","token_type":"DPoP","scope":"atproto","sub":"did:web:alice.example"}`
 	for _, tt := range []struct {
@@ -47,6 +57,13 @@ func TestParseTokenResponseInvalid(t *testing.T) {
 		{"missing access token", "access_token", "ACCESS_TOKEN"},
 		{"empty access token", "sensitive", ""},
 		{"control in access token", "sensitive", `sensitive\n`},
+		{"padding only", "sensitive", "=="},
+		{"embedded padding", "sensitive", "sensitive=more"},
+		{"leading padding", "sensitive", "=sensitive"},
+		{"punctuation", "sensitive", "sensitive!"},
+		{"comma", "sensitive", "sensitive,other"},
+		{"colon", "sensitive", "sensitive:secret"},
+		{"non-ASCII", "sensitive", "sensitiveé"},
 		{"duplicate token", "}", `,"access_\u0074oken":"other"}`},
 		{"missing token type", "token_type", "TOKEN_TYPE"},
 		{"bearer token", "DPoP", "Bearer"},

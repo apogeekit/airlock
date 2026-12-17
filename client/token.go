@@ -14,6 +14,11 @@ import (
 
 const maxTokenResponseSize = 64 << 10 // 64 KiB
 
+type tokenResult struct {
+	*model.TokenResponse
+	receivedAt time.Time
+}
+
 func buildTokenRequestFactory(
 	transaction *model.AuthorizationTransaction,
 	signingKey *ecdsa.PrivateKey,
@@ -37,7 +42,7 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 	ctx context.Context,
 	transaction *model.AuthorizationTransaction,
 	code string,
-) (*model.TokenResponse, error) {
+) (*tokenResult, error) {
 	if transaction == nil {
 		return nil, errors.New("exchange authorization code: transaction is required")
 	}
@@ -68,16 +73,21 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 	return tokens, nil
 }
 
-func readTokenResponse(resp *http.Response) (*model.TokenResponse, error) {
+func readTokenResponse(resp *http.Response) (*tokenResult, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return nil, readOAuthError(resp)
 	}
+	receivedAt := time.Now()
 	data, err := readJSONResponseBody(resp, maxTokenResponseSize)
 	if err != nil {
 		return nil, err
 	}
-	return model.ParseTokenResponse(data)
+	tokens, err := model.ParseTokenResponse(data)
+	if err != nil {
+		return nil, err
+	}
+	return &tokenResult{TokenResponse: tokens, receivedAt: receivedAt}, nil
 }
 
 func readOAuthError(resp *http.Response) *model.TokenEndpointError {

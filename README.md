@@ -126,11 +126,13 @@ a request stops its wait, not an exchange that may have consumed the token.
 If the server omits a new refresh token, the previous one is retained.
 
 Use `oauth.DeleteSession(ctx, authenticatedID)` on logout. This deletes the
-local session, not the authorization server's grant. Deletion or replacement
-during refresh prevents the stale write (`storage.ErrSessionNotFound` or
-`storage.ErrSessionChanged`). Do not `Save` a previously read snapshot after
-`GetSession`. If a conflicting write retained a spent refresh token, the
-memory store rejects its reuse with `storage.ErrSessionChanged`.
+local session, not the authorization server's grant. A refresh cannot undo
+logout or overwrite a replacement session.
+
+Use `Save` for a new login or to update metadata and nonces. For the same
+login, `MemorySessionStore` rejects changes to tokens, expiry, lifetime or
+scope with `storage.ErrSessionChanged`. Only a coordinated `Refresh` can
+replace credentials. `GetSession` already persists those changes.
 
 `WithSessionStore` accepts any `storage.SessionStore`. Automatic rotation
 requires `storage.RefreshableSessionStore`, implemented by `MemorySessionStore`.
@@ -144,8 +146,9 @@ Use `errors.Is` for the action and `errors.As` for details:
 - `model.ErrReauthenticationRequired`: missing session, expired token without
   refresh, unavailable signing key, invalid grant, or changed login. An
   `invalid_grant` rejection or mismatched DID invalidates the attempted revision.
-- `model.ErrRefreshUncertain`: the server may have consumed the token. Do not
-  retry it. The memory store blocks that token until a new login or logout.
+- `model.ErrRefreshUncertain`: the server may have consumed the token, even
+  on HTTP 502 or 504. Do not retry it. The memory store blocks that token
+  until a new login or logout.
 - `*model.StorageError`: a backend operation failed. If rotation succeeded but
   persistence failed, the old credentials must not be reused.
 - `*model.TokenEndpointError`: inspect `StatusCode` and `Code` for exchange or

@@ -73,8 +73,6 @@ func TestMemorySessionStoreLifecycle(t *testing.T) {
 	if err != nil || got.AccessTokenExpiresAt != phone.AccessTokenExpiresAt || !got.DPoPKey().Equal(phone.DPoPKey()) {
 		t.Fatalf("lost the phone session when its access token expired: %v", err)
 	}
-	got.AccessToken, got.RefreshToken = "new-access", "new-refresh"
-	got.AccessTokenExpiresAt = time.Now().Add(time.Hour)
 	if err := got.DPoPNonces().Set("https://auth.example/token", "next"); err != nil {
 		t.Fatal(err)
 	}
@@ -281,6 +279,64 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 			t.Errorf("stale Save restored a spent refresh token: %v", err)
 		}
 	})
+}
+
+func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemorySessionStore()
+	original := authenticatedSession(t)
+	if err := store.Save(ctx, "id", original); err != nil {
+		t.Fatal(err)
+	}
+	var stale []*model.Session
+	for _, token := range []string{"rt2", "rt3"} {
+		current, err := store.Get(ctx, "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stale = append(stale, current)
+		err = store.Refresh(ctx, "id", current, func(_ context.Context, latest *model.Session) (*model.Session, error) {
+			latest.AccessToken = "access-" + token
+			latest.RefreshToken = token
+			return latest, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, snapshot := range append(stale, original) {
+		if err := store.Save(ctx, "id", snapshot); !errors.Is(err, ErrSessionChanged) {
+			t.Errorf("stale Save: %v, want ErrSessionChanged", err)
+		}
+	}
+	got, err := store.Get(ctx, "id")
+	if err != nil || got.RefreshToken != "rt3" || got.AccessToken != "access-rt3" {
+		t.Errorf("a stale snapshot replaced the latest credentials: %v", err)
+	}
+}
+
+func TestMemorySessionStoreSaveRejectsCredentialChanges(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemorySessionStore()
+	session := authenticatedSession(t)
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*model.Session){
+		"access token":  func(s *model.Session) { s.AccessToken = "other-access" },
+		"refresh token": func(s *model.Session) { s.RefreshToken = "other-refresh" },
+		"expiry":        func(s *model.Session) { s.AccessTokenExpiresAt = time.Time{} },
+		"lifetime":      func(s *model.Session) { s.AccessTokenLifetime = 0 },
+		"scope":         func(s *model.Session) { s.Scope = "atproto transition:generic" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := *session
+			change(&snapshot)
+			if err := store.Save(ctx, "id", &snapshot); !errors.Is(err, ErrSessionChanged) {
+				t.Errorf("uncoordinated Save: %v, want ErrSessionChanged", err)
+			}
+		})
+	}
 }
 
 func TestMemorySessionStoreRefreshCleanup(t *testing.T) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
 	"time"
 
@@ -68,9 +69,9 @@ func (r *TokenResponse) ValidateSubject(expectedDID string) error {
 func (r *TokenResponse) validate() error {
 	const maxSeconds = math.MaxInt64 / int64(time.Second)
 	switch {
-	case !validToken(r.AccessToken):
+	case !ValidDPoPAccessToken(r.AccessToken):
 		return errors.New("token response: invalid access_token")
-	case r.RefreshToken != "" && !validToken(r.RefreshToken):
+	case r.RefreshToken != "" && !validRefreshToken(r.RefreshToken):
 		return errors.New("token response: invalid refresh_token")
 	case !strings.EqualFold(r.TokenType, "DPoP"):
 		return errors.New("token response: token_type must be DPoP")
@@ -84,7 +85,14 @@ func (r *TokenResponse) validate() error {
 	return nil
 }
 
-func validToken(token string) bool {
+var token68 = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*$`)
+
+// ValidDPoPAccessToken checks the token68 syntax required by RFC 9449 §7.1.
+func ValidDPoPAccessToken(token string) bool {
+	return token68.MatchString(token)
+}
+
+func validRefreshToken(token string) bool {
 	for _, r := range token {
 		if !isVisibleASCII(r) {
 			return false

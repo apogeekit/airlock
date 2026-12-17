@@ -107,7 +107,7 @@ func (s *Session) SameLogin(other *Session) bool {
 // Clone snapshots a complete session, even during concurrent nonce updates.
 func (s *Session) Clone() (*Session, error) {
 	if s == nil || s.ClientID == "" || s.AuthorizationContext.Identity.DID == "" ||
-		s.AccessToken == "" || s.Scope == "" || s.dpopNonces == nil {
+		!ValidDPoPAccessToken(s.AccessToken) || s.Scope == "" || s.dpopNonces == nil {
 		return nil, errors.New("session: incomplete session")
 	}
 	key, err := cloneES256Key(s.dpopKey)

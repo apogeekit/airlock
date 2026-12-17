@@ -121,6 +121,9 @@ func TestSignDPoPProofInvalidInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	const target = "https://auth.example/token"
+	if proof, err := SignDPoPProof(key, "GET", target, "", "invalid=token", time.Now()); err == nil || proof != "" {
+		t.Error("signed a proof for an invalid DPoP access token")
+	}
 	for _, tt := range []struct {
 		name   string
 		key    *ecdsa.PrivateKey

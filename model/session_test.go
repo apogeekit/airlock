@@ -152,6 +152,8 @@ func TestNewSessionRejectsInvalidInputs(t *testing.T) {
 	otherAccount.Subject = "did:web:Alice.example.com"
 	badLifetime.ExpiresIn = new(int64(9_223_372_037))
 	noToken.AccessToken = ""
+	invalidToken := *tokens
+	invalidToken.AccessToken = "private-access:invalid"
 	bearer.TokenType = "Bearer"
 	missingAtproto := *tokens
 	missingAtproto.Scope = "transition:generic"
@@ -168,6 +170,7 @@ func TestNewSessionRejectsInvalidInputs(t *testing.T) {
 		{"different account", tx, &otherAccount},
 		{"duration overflow", tx, &badLifetime},
 		{"missing access token", tx, &noToken},
+		{"invalid access token", tx, &invalidToken},
 		{"wrong token type", tx, &bearer},
 		{"missing atproto scope", tx, &missingAtproto},
 	} {

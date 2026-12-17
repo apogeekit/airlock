@@ -113,7 +113,8 @@ func (c *SessionCipher) Open(sessionID string, sealed []byte) (*Session, error) 
 	}
 	defer clear(plaintext)
 	var record sessionRecord
-	if json.Unmarshal(plaintext, &record) != nil || record.Version != sessionRecordVersion {
+	if json.Unmarshal(plaintext, &record) != nil || record.Version != sessionRecordVersion ||
+		!ValidDPoPAccessToken(record.AccessToken) {
 		return nil, errors.New("open session: invalid or unsupported record")
 	}
 	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), record.DPoPKey)
