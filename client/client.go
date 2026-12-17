@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"time"
 
 	"github.com/apogeekit/airlock/httpclient"
 	"github.com/apogeekit/airlock/model"
@@ -25,6 +26,9 @@ type ATProtoOAuthClient interface {
 	// and the same browser session ID passed to StartAuthorization. The caller
 	// must keep the returned session on the server. Requires WithAuthorization.
 	CompleteAuthorization(ctx context.Context, rawQuery, sessionID string) (*model.Session, error)
+
+	// GetSession returns a session after persisting any required refresh.
+	GetSession(ctx context.Context, sessionID string) (*model.Session, error)
 
 	// Discover returns the verified identity for a handle and the validated
 	// metadata for the authorization server advertised by its PDS.
@@ -55,10 +59,17 @@ type atProtoOAuthClient struct {
 	metadata         *model.ClientMetadata
 	signingKey       *ecdsa.PrivateKey
 	transactionStore storage.TransactionStore
+	sessionStore     storage.RefreshableSessionStore
+	refreshBuffer    time.Duration
 }
 
 // ClientOption configures an ATProtoOAuthClient at construction time.
 type ClientOption func(*atProtoOAuthClient) error
+
+func nilStore(store any) bool {
+	value := reflect.ValueOf(store)
+	return store == nil || (value.Kind() == reflect.Pointer && value.IsNil())
+}
 
 // WithAuthorization enables StartAuthorization and CompleteAuthorization with
 // the app's published metadata, its matching private signing key and a shared
@@ -75,9 +86,7 @@ func WithAuthorization(
 		if metadata == nil {
 			return errors.New("authorization requires client metadata")
 		}
-		// A nil pointer assigned to a TransactionStore makes a non-nil interface.
-		value := reflect.ValueOf(store)
-		if store == nil || (value.Kind() == reflect.Pointer && value.IsNil()) {
+		if nilStore(store) {
 			return errors.New("authorization requires a transaction store")
 		}
 		if err := metadata.ValidateForAuthorization(signingKey); err != nil {
@@ -95,6 +104,31 @@ func WithAuthorization(
 	}
 }
 
+// WithSessionStore enables GetSession and requires WithAuthorization.
+func WithSessionStore(store storage.RefreshableSessionStore) ClientOption {
+	return func(c *atProtoOAuthClient) error {
+		if nilStore(store) {
+			return errors.New("session store is required")
+		}
+		if c.sessionStore != nil {
+			return errors.New("session store is already configured")
+		}
+		c.sessionStore = store
+		return nil
+	}
+}
+
+// WithRefreshBuffer sets the lead time for refresh. Zero disables early refresh.
+func WithRefreshBuffer(buffer time.Duration) ClientOption {
+	return func(c *atProtoOAuthClient) error {
+		if buffer < 0 {
+			return errors.New("refresh buffer cannot be negative")
+		}
+		c.refreshBuffer = buffer
+		return nil
+	}
+}
+
 // NewATProtoOAuthClient requires an HTTP client and a DNS TXT resolver. Without
 // WithAuthorization, the client supports identity resolution and discovery only.
 func NewATProtoOAuthClient(
@@ -108,7 +142,7 @@ func NewATProtoOAuthClient(
 	if resolver == nil {
 		return nil, errors.New("AT Protocol OAuth client requires a TXT resolver")
 	}
-	c := &atProtoOAuthClient{httpClient: httpClient, resolver: resolver}
+	c := &atProtoOAuthClient{httpClient: httpClient, resolver: resolver, refreshBuffer: model.DefaultRefreshBuffer}
 	for _, option := range options {
 		if option == nil {
 			return nil, errors.New("AT Protocol OAuth client option must not be nil")
@@ -116,6 +150,9 @@ func NewATProtoOAuthClient(
 		if err := option(c); err != nil {
 			return nil, err
 		}
+	}
+	if c.sessionStore != nil && c.metadata == nil {
+		return nil, errors.New("WithSessionStore requires WithAuthorization")
 	}
 	return c, nil
 }

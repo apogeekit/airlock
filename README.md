@@ -1,8 +1,8 @@
 # Airlock
 
 Work-in-progress Go library for AT Protocol OAuth. The client verifies
-identities, discovers OAuth metadata, and completes authorization to create
-a server-side session.
+identities, discovers OAuth metadata, and creates and refreshes server-side
+sessions.
 
 ## Configure the client
 
@@ -25,11 +25,12 @@ if err != nil {
 }
 
 store := storage.NewMemoryTransactionStore()
-var sessions storage.SessionStore = storage.NewMemorySessionStore()
+sessions := storage.NewMemorySessionStore()
 oauth, err := client.NewATProtoOAuthClient(
     httpclient.NewHttpClient(nil),
     net.DefaultResolver,
     client.WithAuthorization(metadata, signingKey, store),
+    client.WithSessionStore(sessions),
 )
 if err != nil {
     return err
@@ -97,36 +98,42 @@ Keep the session and its DPoP key together. Do not log the callback query or
 tokens, or send the session to the browser. JSON omits the credentials and
 cannot restore a usable session.
 
-## Store authenticated sessions
+## Retrieve and refresh sessions
 
-Use `sessions.Get(ctx, authenticatedID)` on later requests. Each call returns
-an independent copy. Call `Save` again to persist token or nonce changes, and
-`Delete` on logout. `Get` and `Delete` return `storage.ErrSessionNotFound` for
-a missing ID. Never use the DID as the key: one account can have multiple
-sessions with different DPoP keys.
+Call `oauth.GetSession(r.Context(), authenticatedID)` with the opaque ID
+from the cookie, not the account DID.
 
-`MemorySessionStore` keeps sessions until deletion or process exit, even if
-the access token expires. Individual operations are safe for concurrent use;
-a `Get` followed by a `Save` is not an atomic update.
+`GetSession` returns an independent snapshot. It refreshes up to 30 seconds
+early, capped at half the original token lifetime. Set `client.WithRefreshBuffer(0)`
+to wait until expiry. Unknown expiry never triggers a time-based refresh.
+Without a refresh token, the session remains usable until expiry, then returns
+`model.ErrSessionExpired`.
 
-To implement a durable `storage.SessionStore`, create a `model.SessionCipher`
+Share one `MemorySessionStore` across clients in a process. Requests for the
+same session share one refresh and read the committed credentials. Canceling
+a request stops its wait, not an exchange that may have consumed the token.
+If the server omits a new refresh token, the previous one is retained.
+
+Use `sessions.Delete(ctx, authenticatedID)` on logout. Deletion or replacement
+during refresh prevents the stale write (`storage.ErrSessionNotFound` or
+`storage.ErrSessionChanged`). Do not `Save` a previously read snapshot after
+`GetSession`. If a conflicting write retained a spent refresh token, the
+memory store rejects its reuse with `storage.ErrSessionChanged`.
+
+## Durable storage
+
+`MemorySessionStore` loses sessions on restart. For multiple processes,
+implement `storage.RefreshableSessionStore` with shared per-ID coordination.
+Reload after acquiring the lock and commit only if the revision is unchanged.
+Never retry the refresh callback on a write conflict or failed commit.
+
+To persist a session, create a `model.SessionCipher`
 with `model.NewSessionCipher(key)`. Store the bytes from
 `cipher.Seal(sessionID, session)` and restore them with `cipher.Open(sessionID, data)`.
 The encrypted record binds the tokens, DPoP private key, per-origin nonces,
 handle and authorization context to that ID. Index records by the SHA-256
 digest of the ID rather than storing a usable cookie value. Keep the dedicated
 random AES key outside the database and rotate it before 2^32 writes per key.
-
-## Check whether to refresh
-
-`session.NeedsRefresh(now, model.DefaultRefreshBuffer)` checks 30 seconds
-ahead, capped at half the token lifetime. Pass zero or use
-`session.IsAccessTokenExpired(now)` to check only the deadline.
-
-If `session.CanRefresh()` is false, `NeedsRefresh` becomes true only at
-expiry, when a new login is required. Update `AccessTokenLifetime` and
-`AccessTokenExpiresAt` together. If `expires_in` is absent, zero both fields
-and rely on server rejection instead of time-based refresh.
 
 ## Checks
 

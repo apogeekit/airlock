@@ -4,6 +4,8 @@ import "errors"
 
 var ErrLoginNotFound = errors.New("pending login not found or expired")
 
+var ErrSessionExpired = errors.New("session access token expired")
+
 // AuthorizationError reports an OAuth error from a validated callback.
 // Code is untrusted; Error does not echo arbitrary callback values.
 type AuthorizationError struct{ Code string }

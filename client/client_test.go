@@ -72,6 +72,29 @@ func TestWithAuthorizationRejectsInvalidConfiguration(t *testing.T) {
 	}
 }
 
+func TestSessionStoreConfiguration(t *testing.T) {
+	metadata, key := testClientCredentials(t)
+	auth := WithAuthorization(metadata, key, storage.NewMemoryTransactionStore())
+	sessions := WithSessionStore(storage.NewMemorySessionStore())
+	for _, tt := range []struct {
+		name    string
+		options []ClientOption
+	}{
+		{"missing authorization", []ClientOption{sessions}},
+		{"nil store", []ClientOption{auth, WithSessionStore(nil)}},
+		{"nil store pointer", []ClientOption{auth, WithSessionStore((*storage.MemorySessionStore)(nil))}},
+		{"duplicate store", []ClientOption{auth, sessions, sessions}},
+		{"negative refresh buffer", []ClientOption{auth, sessions, WithRefreshBuffer(-1)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NewATProtoOAuthClient(httpclient.NewHttpClient(nil), net.DefaultResolver, tt.options...)
+			if err == nil || got != nil {
+				t.Error("accepted invalid session configuration")
+			}
+		})
+	}
+}
+
 func newHTTPOnlyTestClient(t *testing.T, transport http.RoundTripper) *atProtoOAuthClient {
 	t.Helper()
 	resolver := txtResolverFunc(func(context.Context, string) ([]string, error) {

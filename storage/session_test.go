@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/apogeekit/airlock/model"
@@ -225,4 +226,110 @@ func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestMemorySessionStoreRefreshRevision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := NewMemorySessionStore()
+		original := authenticatedSession(t)
+		if err := store.Save(ctx, "id", original); err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		first := make(chan error, 1)
+		go func() {
+			first <- store.Refresh(ctx, "id", original, func(context.Context, *model.Session) (*model.Session, error) {
+				<-release
+				return nil, errors.New("old grant failed")
+			})
+		}()
+		synctest.Wait()
+		replacement := authenticatedSession(t)
+		replacement.RefreshToken = "replacement"
+		if err := store.Save(ctx, "id", replacement); err != nil {
+			t.Fatal(err)
+		}
+		second := make(chan error, 1)
+		var refreshed *model.Session
+		go func() {
+			second <- store.Refresh(ctx, "id", replacement, func(_ context.Context, current *model.Session) (*model.Session, error) {
+				if current.RefreshToken != "replacement" || !current.DPoPKey().Equal(replacement.DPoPKey()) {
+					return nil, errors.New("refreshed the wrong revision")
+				}
+				current.RefreshToken = "rotated"
+				refreshed = current
+				return current, nil
+			})
+		}()
+		synctest.Wait()
+		if refreshed != nil {
+			t.Error("overlapping refreshes for the same ID")
+		}
+		close(release)
+		if err := <-first; !errors.Is(err, ErrSessionChanged) {
+			t.Errorf("superseded refresh: %v", err)
+		}
+		if err := <-second; err != nil || refreshed == nil {
+			t.Fatalf("new revision inherited the old refresh outcome: %v", err)
+		}
+		refreshed.RefreshToken = "changed"
+		if got, err := store.Get(ctx, "id"); err != nil || got.RefreshToken != "rotated" {
+			t.Errorf("did not commit an independent snapshot: %v", err)
+		}
+		if err := store.Save(ctx, "id", replacement); !errors.Is(err, ErrSessionChanged) {
+			t.Errorf("stale Save restored a spent refresh token: %v", err)
+		}
+	})
+}
+
+func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemorySessionStore()
+	never := func(context.Context, *model.Session) (*model.Session, error) {
+		t.Error("unexpected refresh callback")
+		return nil, nil
+	}
+	session := authenticatedSession(t)
+	if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, ErrSessionNotFound) {
+		t.Fatalf("missing session: %v", err)
+	}
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Refresh(ctx, "id", authenticatedSession(t), never); !errors.Is(err, ErrSessionChanged) {
+		t.Errorf("a stale login was able to start a refresh: %v", err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.Refresh(canceled, "id", session, never); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled refresh: %v", err)
+	}
+	if err := store.Refresh(ctx, "id", session, nil); err == nil {
+		t.Error("accepted a nil refresh callback")
+	}
+	for _, tc := range []struct {
+		name    string
+		refresh RefreshFunc
+		wantErr bool
+	}{
+		{"panic", func(context.Context, *model.Session) (*model.Session, error) { panic("interrupted") }, true},
+		{"invalid snapshot", func(context.Context, *model.Session) (*model.Session, error) { return &model.Session{}, nil }, true},
+		{"no change", func(_ context.Context, current *model.Session) (*model.Session, error) {
+			current.RefreshToken = "unsaved"
+			return nil, nil
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := store.Refresh(ctx, "id", session, tc.refresh); (err != nil) != tc.wantErr {
+				t.Errorf("Refresh error = %v, want error %t", err, tc.wantErr)
+			}
+			if got, err := store.Get(ctx, "id"); err != nil || got.RefreshToken != session.RefreshToken {
+				t.Errorf("unexpected credential change: %v", err)
+			}
+			if len(store.refreshing) != 0 {
+				t.Error("refresh reservation was not released")
+			}
+		})
+	}
 }

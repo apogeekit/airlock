@@ -95,6 +95,15 @@ func (s *Session) DPoPKey() *ecdsa.PrivateKey { return s.dpopKey }
 // DPoPNonces returns the session's per-origin nonces.
 func (s *Session) DPoPNonces() *DPoPNonceStore { return s.dpopNonces }
 
+// SameLogin compares the bindings that stay fixed across token rotations.
+func (s *Session) SameLogin(other *Session) bool {
+	return s != nil && other != nil && s.ClientID == other.ClientID &&
+		s.ClientSigningKeyID == other.ClientSigningKeyID &&
+		s.AuthorizationContext.Identity.DID == other.AuthorizationContext.Identity.DID &&
+		s.AuthorizationContext.AuthorizationServer.Issuer == other.AuthorizationContext.AuthorizationServer.Issuer &&
+		s.dpopKey != nil && other.dpopKey != nil && s.dpopKey.Equal(other.dpopKey)
+}
+
 // Clone snapshots a complete session, even during concurrent nonce updates.
 func (s *Session) Clone() (*Session, error) {
 	if s == nil || s.ClientID == "" || s.AuthorizationContext.Identity.DID == "" ||
