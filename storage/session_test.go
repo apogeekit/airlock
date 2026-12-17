@@ -321,10 +321,22 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			session := authenticatedSession(t)
+			if err := store.Save(ctx, "id", session); err != nil {
+				t.Fatal(err)
+			}
 			if err := store.Refresh(ctx, "id", session, tc.refresh); (err != nil) != tc.wantErr {
 				t.Errorf("Refresh error = %v, want error %t", err, tc.wantErr)
 			}
-			if got, err := store.Get(ctx, "id"); err != nil || got.RefreshToken != session.RefreshToken {
+			got, err := store.Get(ctx, "id")
+			if tc.wantErr {
+				if got != nil || !errors.Is(err, model.ErrRefreshUncertain) {
+					t.Error("interrupted rotation left credentials available")
+				}
+				if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, model.ErrRefreshUncertain) {
+					t.Errorf("expected a blocked refresh: %v", err)
+				}
+			} else if err != nil || got.RefreshToken != session.RefreshToken {
 				t.Errorf("unexpected credential change: %v", err)
 			}
 			if len(store.refreshing) != 0 {

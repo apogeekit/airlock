@@ -192,6 +192,41 @@ func TestExchangeAuthorizationCodeResponseErrors(t *testing.T) {
 	}
 }
 
+func TestTokenEndpointErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		code    string
+		invalid bool
+	}{
+		{"grant", 400, `{"error":"invalid_grant","error_description":"private-details","error_uri":"private-url"}`, "invalid_grant", true},
+		{"client", 401, `{"error":"invalid_client"}`, "invalid_client", false},
+		{"transient", 503, `{"error":"temporarily_unavailable"}`, "temporarily_unavailable", false},
+		{"conflicting status", 503, `{"error":"invalid_grant"}`, "invalid_grant", false},
+		{"wrong case", 400, `{"Error":"invalid_grant"}`, "", false},
+		{"nested", 400, `{"details":{"error":"invalid_grant"}}`, "", false},
+		{"untrusted code", 400, `{"error":"private-code"}`, "private-code", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := &trackedMetadataBody{Reader: strings.NewReader(tc.body)}
+			client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				req.Body.Close()
+				return dpopResponse(tc.status, "nonce", body), nil
+			}))
+			client.signingKey = testDPoPKey(t)
+			tokens, err := client.exchangeAuthorizationCode(t.Context(), testTokenTransaction(t), "private-code")
+			var endpoint *model.TokenEndpointError
+			if tokens != nil || !errors.As(err, &endpoint) || endpoint.StatusCode != tc.status || endpoint.Code != tc.code {
+				t.Fatal("did not preserve the token endpoint status and OAuth error code")
+			}
+			if errors.Is(err, model.ErrInvalidGrant) != tc.invalid || strings.Contains(err.Error(), "private-") || !body.closed {
+				t.Error("incorrect error classification, redaction or body cleanup")
+			}
+		})
+	}
+}
+
 func TestExchangeAuthorizationCodeInvalidInput(t *testing.T) {
 	client := newHTTPOnlyTestClient(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Fatal("unexpected HTTP request")

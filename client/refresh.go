@@ -38,11 +38,18 @@ func (c *atProtoOAuthClient) refreshSession(ctx context.Context, session *model.
 	build := buildRefreshRequestFactory(session, c.signingKey)
 	resp, err := c.sendDPoPRequest(ctx, session.DPoPKey(), session.DPoPNonces(), "", build)
 	if err != nil {
+		var failure *requestFailure
+		if errors.As(err, &failure) && failure.uncertain {
+			return nil, fmt.Errorf("%w: %w", model.ErrRefreshUncertain, err)
+		}
 		return nil, fmt.Errorf("refresh session: %w", err)
 	}
 	receivedAt := time.Now()
 	tokens, err := readTokenResponse(resp)
 	if err != nil {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return nil, fmt.Errorf("%w: %w", model.ErrRefreshUncertain, err)
+		}
 		return nil, fmt.Errorf("refresh session: %w", err)
 	}
 	return session.WithTokens(tokens, receivedAt)

@@ -100,8 +100,19 @@ cannot restore a usable session.
 
 ## Retrieve and refresh sessions
 
-Call `oauth.GetSession(r.Context(), authenticatedID)` with the opaque ID
-from the cookie, not the account DID.
+Use the opaque ID from the cookie, not the account DID.
+
+```go
+session, err := oauth.GetSession(r.Context(), authenticatedID)
+if errors.Is(err, model.ErrReauthenticationRequired) {
+    http.Error(w, "Sign in again", http.StatusUnauthorized)
+    return
+}
+if err != nil {
+    http.Error(w, "Session unavailable", http.StatusServiceUnavailable)
+    return
+}
+```
 
 `GetSession` returns an independent snapshot. It refreshes up to 30 seconds
 early, capped at half the original token lifetime. Set `client.WithRefreshBuffer(0)`
@@ -114,18 +125,40 @@ same session share one refresh and read the committed credentials. Canceling
 a request stops its wait, not an exchange that may have consumed the token.
 If the server omits a new refresh token, the previous one is retained.
 
-Use `sessions.Delete(ctx, authenticatedID)` on logout. Deletion or replacement
+Use `oauth.DeleteSession(ctx, authenticatedID)` on logout. This deletes the
+local session, not the authorization server's grant. Deletion or replacement
 during refresh prevents the stale write (`storage.ErrSessionNotFound` or
 `storage.ErrSessionChanged`). Do not `Save` a previously read snapshot after
 `GetSession`. If a conflicting write retained a spent refresh token, the
 memory store rejects its reuse with `storage.ErrSessionChanged`.
 
+`WithSessionStore` accepts any `storage.SessionStore`. Automatic rotation
+requires `storage.RefreshableSessionStore`, implemented by `MemorySessionStore`.
+A basic store can load and delete sessions, but requires login at expiry:
+separate `Get` and `Save` calls cannot safely rotate a single-use token.
+
+### Session errors
+
+Use `errors.Is` for the action and `errors.As` for details:
+
+- `model.ErrReauthenticationRequired`: missing session, expired token without
+  refresh, unavailable signing key, invalid grant, or changed login. An
+  `invalid_grant` rejection or mismatched DID invalidates the attempted revision.
+- `model.ErrRefreshUncertain`: the server may have consumed the token. Do not
+  retry it. The memory store blocks that token until a new login or logout.
+- `*model.StorageError`: a backend operation failed. If rotation succeeded but
+  persistence failed, the old credentials must not be reused.
+- `*model.TokenEndpointError`: inspect `StatusCode` and `Code` for exchange or
+  refresh failures. `errors.Is(err, model.ErrInvalidGrant)` identifies an
+  `invalid_grant` rejection, not a transient server failure.
+
 ## Durable storage
 
 `MemorySessionStore` loses sessions on restart. For multiple processes,
 implement `storage.RefreshableSessionStore` with shared per-ID coordination.
-Reload after acquiring the lock and commit only if the revision is unchanged.
-Never retry the refresh callback on a write conflict or failed commit.
+Reserve the revision durably before sending the refresh request. Commit or
+invalidate only that revision. Never retry an unresolved rotation after a
+timeout, lost lock or failed commit.
 
 To persist a session, create a `model.SessionCipher`
 with `model.NewSessionCipher(key)`. Store the bytes from

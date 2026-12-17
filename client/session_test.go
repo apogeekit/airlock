@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -142,7 +143,8 @@ func TestGetSessionRefreshPolicy(t *testing.T) {
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrSessionExpired) || calls != 0 {
+	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrSessionExpired) ||
+		!errors.Is(err, model.ErrReauthenticationRequired) || calls != 0 {
 		t.Errorf("expired session without a refresh token: %v", err)
 	}
 	session.RefreshToken = token
@@ -156,6 +158,30 @@ func TestGetSessionRefreshPolicy(t *testing.T) {
 		got, err := client.GetSession(ctx, "id")
 		if err != nil || got.AccessToken != "new" || got.RefreshToken != token || !got.AccessTokenExpiresAt.IsZero() || calls != 2 {
 			t.Fatalf("expected a single successful refresh without rotation: %v", err)
+		}
+	}
+}
+
+func TestGetSessionNonceRetry(t *testing.T) {
+	ctx := t.Context()
+	metadata, key := testClientCredentials(t)
+	session := testRefreshSession(t, key)
+	var store storage.SessionStore = storage.NewMemorySessionStore()
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	form := url.Values{
+		"grant_type":            {"refresh_token"},
+		"refresh_token":         {session.RefreshToken},
+		"client_id":             {session.ClientID},
+		"client_assertion_type": {jwtBearerAssertionType},
+	}
+	transport := tokenNonceChallenge(t, form, session.AuthorizationContext.AuthorizationServer.Issuer, "from-login", key, session.DPoPKey())
+	client := sessionClient(t, transport, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	for range 2 {
+		got, err := client.GetSession(ctx, "id")
+		if err != nil || got == nil || got.RefreshToken != "sensitive-refresh" {
+			t.Fatalf("failed to load the committed rotation: %v", err)
 		}
 	}
 }
@@ -266,7 +292,7 @@ func TestGetSessionDoesNotUndoConcurrentWrites(t *testing.T) {
 				reply := getSessionAsync(ctx, client, "id")
 				synctest.Wait()
 				if action != "replace" {
-					if err := store.Delete(ctx, "id"); err != nil {
+					if err := client.DeleteSession(ctx, "id"); err != nil {
 						t.Fatal(err)
 					}
 				} else {
@@ -327,11 +353,13 @@ func TestGetSessionCommitFailureAndCanceledWaiter(t *testing.T) {
 			t.Fatal(err)
 		}
 		var calls atomic.Int32
-		client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+		transport := func(req *http.Request) (*http.Response, error) {
 			req.Body.Close()
 			calls.Add(1)
 			return dpopResponse(http.StatusOK, "latest", io.NopCloser(strings.NewReader(tokenResponseJSON))), nil
-		}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+		}
+		auth := WithAuthorization(metadata, key, storage.NewMemoryTransactionStore())
+		client := sessionClient(t, transport, auth, WithSessionStore(store))
 		first := getSessionAsync(ctx, client, "id")
 		synctest.Wait()
 		second := getSessionAsync(ctx, client, "id")
@@ -353,8 +381,247 @@ func TestGetSessionCommitFailureAndCanceledWaiter(t *testing.T) {
 				t.Errorf("expected only the persistence error, got session %t, error %v", result.session != nil, result.err)
 			}
 		}
-		if calls.Load() != 1 {
-			t.Error("a waiter repeated the grant after a failed commit")
+		other := sessionClient(t, transport, auth, WithSessionStore(store))
+		if got, err := other.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrRefreshUncertain) || calls.Load() != 1 {
+			t.Error("a later request reused credentials after a failed commit")
 		}
 	})
+}
+
+func TestGetSessionFailedRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		want   error
+	}{
+		{"rejected", 400, `{"error":"invalid_grant","error_description":"sensitive"}`, model.ErrInvalidGrant},
+		{"rejection without headers", 400, `{"error":"invalid_grant"}`, model.ErrInvalidGrant},
+		{"timeout", 0, "", model.ErrRefreshUncertain},
+		{"success without nonce", 200, tokenResponseJSON, model.ErrRefreshUncertain},
+		{"unusable success", 200, `{"refresh_token":"sensitive"}`, model.ErrRefreshUncertain},
+		{"wrong DID", 200, strings.Replace(tokenResponseJSON, "alice", "bob", 1), model.ErrTokenSubjectMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			metadata, key := testClientCredentials(t)
+			store := storage.NewMemorySessionStore()
+			original := testRefreshSession(t, key)
+			if err := store.Save(ctx, "id", original); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			transport := func(req *http.Request) (*http.Response, error) {
+				req.Body.Close()
+				calls.Add(1)
+				if tc.status == 0 {
+					return nil, context.DeadlineExceeded
+				}
+				resp := dpopResponse(tc.status, "next", io.NopCloser(strings.NewReader(tc.body)))
+				switch tc.name {
+				case "rejection without headers":
+					resp.Header = nil
+				case "success without nonce":
+					resp.Header.Del("DPoP-Nonce")
+				}
+				return resp, nil
+			}
+			auth := WithAuthorization(metadata, key, storage.NewMemoryTransactionStore())
+			client := sessionClient(t, transport, auth, WithSessionStore(store))
+			got, err := client.GetSession(ctx, "id")
+			if got != nil || !errors.Is(err, tc.want) || strings.Contains(err.Error(), "sensitive") {
+				t.Fatalf("expected a redacted %v error without credentials", tc.want)
+			}
+			if tc.status == 0 && !errors.Is(err, context.DeadlineExceeded) {
+				t.Error("lost the timeout cause")
+			}
+			wantNext := model.ErrRefreshUncertain
+			if tc.want != model.ErrRefreshUncertain {
+				wantNext = storage.ErrSessionNotFound
+				if !errors.Is(err, model.ErrReauthenticationRequired) {
+					t.Error("terminal failure did not require a new login")
+				}
+			}
+			other := sessionClient(t, transport, auth, WithSessionStore(store))
+			if got, err := other.GetSession(ctx, "id"); got != nil || !errors.Is(err, wantNext) || calls.Load() != 1 {
+				t.Fatalf("second client: requests %d, error %v", calls.Load(), err)
+			}
+			if err := store.Save(ctx, "id", testRefreshSession(t, key)); err != nil {
+				t.Fatalf("failed rotation blocked a new login: %v", err)
+			}
+		})
+	}
+}
+
+func TestGetSessionTransientFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"server unavailable", nil},
+		{"DNS", &net.DNSError{Err: "sensitive-name"}},
+		{"connect", &net.OpError{Op: "dial", Err: errors.New("sensitive-address")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			metadata, key := testClientCredentials(t)
+			store := storage.NewMemorySessionStore()
+			if err := store.Save(ctx, "id", testRefreshSession(t, key)); err != nil {
+				t.Fatal(err)
+			}
+			var calls atomic.Int32
+			client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+				req.Body.Close()
+				if calls.Add(1) == 1 {
+					if tc.err != nil {
+						return nil, tc.err
+					}
+					return dpopResponse(503, "next", io.NopCloser(strings.NewReader(`{"error":"temporarily_unavailable"}`))), nil
+				}
+				return dpopResponse(200, "latest", io.NopCloser(strings.NewReader(tokenResponseJSON))), nil
+			}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+			got, err := client.GetSession(ctx, "id")
+			if got != nil || err == nil || errors.Is(err, model.ErrRefreshUncertain) ||
+				errors.Is(err, model.ErrReauthenticationRequired) || strings.Contains(err.Error(), "sensitive") || calls.Load() != 1 {
+				t.Fatal("expected only a safe transient failure")
+			}
+			if got, err := client.GetSession(ctx, "id"); err != nil || got == nil || calls.Load() != 2 {
+				t.Errorf("transient failure blocked a later request: %v", err)
+			}
+		})
+	}
+}
+
+func TestGetSessionInvalidGrantDoesNotDeleteNewerRevision(t *testing.T) {
+	ctx := t.Context()
+	metadata, key := testClientCredentials(t)
+	store := storage.NewMemorySessionStore()
+	session := testRefreshSession(t, key)
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+		req.Body.Close()
+		session.AccessToken, session.RefreshToken = "newer", "other-refresh"
+		session.AccessTokenExpiresAt = time.Now().Add(time.Hour)
+		if err := store.Save(ctx, "id", session); err != nil {
+			return nil, err
+		}
+		return dpopResponse(400, "nonce", io.NopCloser(strings.NewReader(`{"error":"invalid_grant"}`))), nil
+	}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, storage.ErrSessionChanged) {
+		t.Errorf("stale rejection: got session %t, error %v", got != nil, err)
+	}
+	if got, err := client.GetSession(ctx, "id"); err != nil || got.AccessToken != "newer" {
+		t.Errorf("lost the newer session: %v", err)
+	}
+}
+
+func TestGetSessionMissingClientKey(t *testing.T) {
+	metadata, key := testClientCredentials(t)
+	ctx := t.Context()
+	store := storage.NewMemorySessionStore()
+	client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+		req.Body.Close()
+		t.Error("attempted a grant with a different signing key")
+		return nil, io.ErrUnexpectedEOF
+	}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	for _, fresh := range []bool{true, false} {
+		session := testRefreshSession(t, testDPoPKey(t))
+		if fresh {
+			session.AccessTokenExpiresAt = time.Now().Add(time.Hour)
+		}
+		if err := store.Save(ctx, "id", session); err != nil {
+			t.Fatal(err)
+		}
+		got, err := client.GetSession(ctx, "id")
+		if got != nil || !errors.Is(err, model.ErrSigningKeyUnavailable) || !errors.Is(err, model.ErrReauthenticationRequired) {
+			t.Errorf("missing key: got session %t, error %v", got != nil, err)
+		}
+	}
+}
+
+func TestSessionStoreWithoutRefreshCoordination(t *testing.T) {
+	ctx := t.Context()
+	metadata, key := testClientCredentials(t)
+	store := struct{ storage.SessionStore }{storage.NewMemorySessionStore()}
+	client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+		req.Body.Close()
+		t.Error("attempted an uncoordinated refresh")
+		return nil, io.ErrUnexpectedEOF
+	}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	session := testRefreshSession(t, key)
+	session.AccessTokenExpiresAt = time.Now().Add(20 * time.Second)
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := client.GetSession(ctx, "id"); err != nil || got.AccessToken != session.AccessToken {
+		t.Errorf("expected a usable access token: %v", err)
+	}
+	session.AccessTokenExpiresAt = time.Now()
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := client.GetSession(ctx, "id"); got != nil || !errors.Is(err, model.ErrReauthenticationRequired) {
+		t.Errorf("expired uncoordinated session: %v", err)
+	}
+	if err := client.DeleteSession(ctx, "id"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteSession(t *testing.T) {
+	ctx := t.Context()
+	metadata, key := testClientCredentials(t)
+	var store storage.SessionStore = storage.NewMemorySessionStore()
+	client := sessionClient(t, nil, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	if err := store.Save(ctx, "id", testRefreshSession(t, key)); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := client.DeleteSession(canceled, "id"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled logout: %v", err)
+	}
+	if err := client.DeleteSession(ctx, "id"); err != nil {
+		t.Fatal(err)
+	}
+	if err := client.DeleteSession(ctx, "id"); !errors.Is(err, storage.ErrSessionNotFound) {
+		t.Errorf("repeat logout: %v", err)
+	}
+	got, err := client.GetSession(ctx, "id")
+	if got != nil || !errors.Is(err, storage.ErrSessionNotFound) || !errors.Is(err, model.ErrReauthenticationRequired) {
+		t.Errorf("after logout: got session %t, error %v", got != nil, err)
+	}
+}
+
+type unavailableSessionStore struct {
+	storage.SessionStore
+	err error
+}
+
+func (s unavailableSessionStore) Get(context.Context, string) (*model.Session, error) {
+	return nil, s.err
+}
+
+func (s unavailableSessionStore) Delete(context.Context, string) error {
+	return s.err
+}
+
+func TestSessionStorageFailure(t *testing.T) {
+	metadata, key := testClientCredentials(t)
+	cause := errors.New("sensitive-backend-data")
+	store := unavailableSessionStore{err: cause}
+	client := sessionClient(t, nil, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+	got, err := client.GetSession(t.Context(), "id")
+	if got != nil {
+		t.Fatal("returned credentials after a storage failure")
+	}
+	for _, err := range []error{err, client.DeleteSession(t.Context(), "id")} {
+		var storageErr *model.StorageError
+		if !errors.As(err, &storageErr) || !errors.Is(err, cause) || errors.Is(err, model.ErrReauthenticationRequired) ||
+			strings.Contains(err.Error(), "sensitive") {
+			t.Fatal("expected a redacted storage error with its original cause")
+		}
+	}
 }

@@ -59,7 +59,7 @@ func ParseTokenResponse(data []byte) (*TokenResponse, error) {
 // ValidateSubject requires the exact DID of the account that initiated the login.
 func (r *TokenResponse) ValidateSubject(expectedDID string) error {
 	if r.Subject == "" || r.Subject != expectedDID {
-		return errors.New("token subject does not match the requested account")
+		return ErrTokenSubjectMismatch
 	}
 	return nil
 }

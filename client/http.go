@@ -76,7 +76,7 @@ func readJSONResponseBody(resp *http.Response, maxBytes int64) ([]byte, error) {
 	contentType := resp.Header.Get("Content-Type")
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil || mediaType != "application/json" {
-		return nil, fmt.Errorf("expected Content-Type application/json, got %q", contentType)
+		return nil, errors.New("expected Content-Type application/json")
 	}
 	return readLimitedResponseBody(resp.Body, maxBytes)
 }

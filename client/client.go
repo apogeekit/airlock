@@ -30,6 +30,9 @@ type ATProtoOAuthClient interface {
 	// GetSession returns a session after persisting any required refresh.
 	GetSession(ctx context.Context, sessionID string) (*model.Session, error)
 
+	// DeleteSession logs out this session locally, without revoking other logins.
+	DeleteSession(ctx context.Context, sessionID string) error
+
 	// Discover returns the verified identity for a handle and the validated
 	// metadata for the authorization server advertised by its PDS.
 	Discover(ctx context.Context, handle string) (*model.AuthorizationContext, error)
@@ -58,8 +61,9 @@ type atProtoOAuthClient struct {
 
 	metadata         *model.ClientMetadata
 	signingKey       *ecdsa.PrivateKey
+	signingKeyID     string
 	transactionStore storage.TransactionStore
-	sessionStore     storage.RefreshableSessionStore
+	sessionStore     storage.SessionStore
 	refreshBuffer    time.Duration
 }
 
@@ -92,6 +96,10 @@ func WithAuthorization(
 		if err := metadata.ValidateForAuthorization(signingKey); err != nil {
 			return fmt.Errorf("configure authorization: %w", err)
 		}
+		kid, err := model.ClientSigningKeyID(signingKey)
+		if err != nil {
+			return fmt.Errorf("configure authorization: %w", err)
+		}
 
 		// Snapshot the redirect URIs and keys used to create transactions.
 		snapshot := *metadata
@@ -99,13 +107,15 @@ func WithAuthorization(
 		snapshot.JWKS.Keys = slices.Clone(metadata.JWKS.Keys)
 		c.metadata = &snapshot
 		c.signingKey = signingKey
+		c.signingKeyID = kid
 		c.transactionStore = store
 		return nil
 	}
 }
 
-// WithSessionStore enables GetSession and requires WithAuthorization.
-func WithSessionStore(store storage.RefreshableSessionStore) ClientOption {
+// WithSessionStore enables GetSession and DeleteSession with WithAuthorization.
+// Automatic rotation requires a storage.RefreshableSessionStore.
+func WithSessionStore(store storage.SessionStore) ClientOption {
 	return func(c *atProtoOAuthClient) error {
 		if nilStore(store) {
 			return errors.New("session store is required")

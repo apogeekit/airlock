@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -29,6 +30,21 @@ const (
 // assertion, for each attempt. The method and destination must stay the same.
 // The executor sets DPoP and Authorization, not the factory.
 type RequestFactory func(ctx context.Context) (*http.Request, error)
+
+type requestFailure struct {
+	cause     error
+	uncertain bool
+}
+
+func (e *requestFailure) Error() string { return "DPoP request failed" }
+func (e *requestFailure) Unwrap() error { return e.cause }
+
+func dispatchFailure(err error) error {
+	var dns *net.DNSError
+	var op *net.OpError
+	unsent := errors.As(err, &dns) || (errors.As(err, &op) && op.Op == "dial")
+	return &requestFailure{cause: err, uncertain: !unsent}
+}
 
 // sendDPoPRequest retries once on a nonce challenge. The caller must close
 // the final response body, even if the server challenges again.
@@ -76,11 +92,11 @@ func (c *atProtoOAuthClient) sendDPoPRequest(
 
 		resp, err := c.httpClient.Do(req.WithContext(ctx))
 		if err != nil {
-			return nil, err
+			return nil, dispatchFailure(err)
 		}
 		if err := ctx.Err(); err != nil {
 			resp.Body.Close()
-			return nil, err
+			return nil, &requestFailure{cause: err, uncertain: true}
 		}
 		// AT Protocol requires DPoP-Nonce on every response to a request
 		// with a DPoP proof, even on success.
@@ -90,7 +106,14 @@ func (c *atProtoOAuthClient) sendDPoPRequest(
 			err = nonces.Set(target.String(), nonce)
 		}
 		if err != nil {
-			resp.Body.Close()
+			defer resp.Body.Close()
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return nil, fmt.Errorf("invalid DPoP-Nonce: %w", &requestFailure{cause: err, uncertain: true})
+			}
+			if resp.StatusCode >= http.StatusBadRequest {
+				// Reject a missing nonce, but don't lose a definitive OAuth rejection.
+				return nil, fmt.Errorf("%w: %w", err, readOAuthError(resp))
+			}
 			return nil, err
 		}
 		// Once the budget is exhausted, even a 400 body belongs to the caller.
@@ -152,15 +175,20 @@ func isDPoPNonceChallenge(resp *http.Response) (bool, error) {
 		io.Closer
 	}{bytes.NewReader(data), resp.Body}
 
+	code, err := parseOAuthErrorCode(data)
+	return code == "use_dpop_nonce", err
+}
+
+func parseOAuthErrorCode(data []byte) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	code, err := decodeOAuthErrorCode(decoder)
 	if err != nil {
-		return false, fmt.Errorf("decode OAuth error: %w", err)
+		return "", errors.New("invalid OAuth error response")
 	}
 	if _, err := decoder.Token(); err != io.EOF {
-		return false, errors.New("decode OAuth error: unexpected trailing data")
+		return "", errors.New("unexpected trailing data in OAuth error response")
 	}
-	return code == "use_dpop_nonce", nil
+	return code, nil
 }
 
 // A map would silently keep the last "error" value. Only a single, exact

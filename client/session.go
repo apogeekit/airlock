@@ -12,18 +12,23 @@ import (
 )
 
 func (c *atProtoOAuthClient) GetSession(ctx context.Context, sessionID string) (*model.Session, error) {
-	if c.sessionStore == nil {
-		return nil, errors.New("get session: client requires WithSessionStore")
-	}
-	if strings.TrimSpace(sessionID) == "" {
-		return nil, errors.New("get session: session ID is required")
+	if err := c.checkSessionRequest(ctx, sessionID); err != nil {
+		return nil, err
 	}
 	initial, err := c.loadSession(ctx, sessionID)
 	if err != nil || !initial.NeedsRefresh(time.Now(), c.refreshBuffer) {
 		return initial, err
 	}
 
-	err = c.sessionStore.Refresh(ctx, sessionID, initial, func(ctx context.Context, current *model.Session) (*model.Session, error) {
+	store, ok := c.sessionStore.(storage.RefreshableSessionStore)
+	if !ok {
+		// Get followed by Save could replay a token or undo logout.
+		if !initial.IsAccessTokenExpired(time.Now()) {
+			return initial, nil
+		}
+		return nil, requireLogin(model.ErrSessionExpired)
+	}
+	err = store.Refresh(ctx, sessionID, initial, func(ctx context.Context, current *model.Session) (*model.Session, error) {
 		if !initial.SameLogin(current) {
 			return nil, storage.ErrSessionChanged
 		}
@@ -36,6 +41,12 @@ func (c *atProtoOAuthClient) GetSession(ctx context.Context, sessionID string) (
 		return c.refreshSession(ctx, current)
 	})
 	if err != nil {
+		switch {
+		case errors.Is(err, storage.ErrSessionNotFound), errors.Is(err, storage.ErrSessionChanged),
+			errors.Is(err, model.ErrSessionExpired), errors.Is(err, model.ErrInvalidGrant),
+			errors.Is(err, model.ErrSigningKeyUnavailable), errors.Is(err, model.ErrTokenSubjectMismatch):
+			return nil, requireLogin(err)
+		}
 		return nil, fmt.Errorf("get session: %w", err)
 	}
 	// Another caller may have performed the refresh.
@@ -44,12 +55,49 @@ func (c *atProtoOAuthClient) GetSession(ctx context.Context, sessionID string) (
 		return nil, err
 	}
 	if !initial.SameLogin(session) {
-		return nil, storage.ErrSessionChanged
+		return nil, requireLogin(storage.ErrSessionChanged)
 	}
 	if session.IsAccessTokenExpired(time.Now()) {
-		return nil, model.ErrSessionExpired
+		return nil, requireLogin(model.ErrSessionExpired)
 	}
 	return session, nil
+}
+
+func (c *atProtoOAuthClient) DeleteSession(ctx context.Context, sessionID string) error {
+	if err := c.checkSessionRequest(ctx, sessionID); err != nil {
+		return err
+	}
+	if err := c.sessionStore.Delete(ctx, sessionID); err != nil {
+		return fmt.Errorf("delete session: %w", sessionStoreError(err))
+	}
+	return nil
+}
+
+func (c *atProtoOAuthClient) checkSessionRequest(ctx context.Context, sessionID string) error {
+	if c.sessionStore == nil {
+		return errors.New("client requires WithSessionStore")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("session ID is required")
+	}
+	return ctx.Err()
+}
+
+func requireLogin(reason error) error {
+	return fmt.Errorf("%w: %w", model.ErrReauthenticationRequired, reason)
+}
+
+func sessionStoreError(err error) error {
+	var backend *model.StorageError
+	switch {
+	case errors.Is(err, storage.ErrSessionNotFound), errors.Is(err, storage.ErrSessionChanged):
+		return requireLogin(err)
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, model.ErrRefreshUncertain), errors.As(err, &backend):
+		return err
+	default:
+		return &model.StorageError{Cause: err}
+	}
 }
 
 func (c *atProtoOAuthClient) loadSession(ctx context.Context, sessionID string) (*model.Session, error) {
@@ -58,16 +106,22 @@ func (c *atProtoOAuthClient) loadSession(ctx context.Context, sessionID string) 
 	}
 	session, err := c.sessionStore.Get(ctx, sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("get session: %w", err)
+		return nil, fmt.Errorf("get session: %w", sessionStoreError(err))
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if session == nil {
-		return nil, storage.ErrSessionNotFound
+		return nil, requireLogin(storage.ErrSessionNotFound)
 	}
 	if c.metadata != nil && session.ClientID != c.metadata.ClientID {
-		return nil, errors.New("get session: client ID mismatch")
+		return nil, requireLogin(errors.New("client ID mismatch"))
+	}
+	if c.signingKey == nil || session.ClientSigningKeyID == "" || session.ClientSigningKeyID != c.signingKeyID {
+		return nil, requireLogin(model.ErrSigningKeyUnavailable)
+	}
+	if session.AccessToken == "" || session.DPoPKey() == nil || session.DPoPNonces() == nil {
+		return nil, requireLogin(errors.New("incomplete stored session"))
 	}
 	return session, nil
 }

@@ -71,11 +71,19 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 func readTokenResponse(resp *http.Response) (*model.TokenResponse, error) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+		return nil, readOAuthError(resp)
 	}
 	data, err := readJSONResponseBody(resp, maxTokenResponseSize)
 	if err != nil {
 		return nil, err
 	}
 	return model.ParseTokenResponse(data)
+}
+
+func readOAuthError(resp *http.Response) *model.TokenEndpointError {
+	endpointErr := &model.TokenEndpointError{StatusCode: resp.StatusCode}
+	if data, err := readLimitedResponseBody(resp.Body, maxOAuthErrorSize); err == nil {
+		endpointErr.Code, _ = parseOAuthErrorCode(data)
+	}
+	return endpointErr
 }

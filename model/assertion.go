@@ -2,7 +2,6 @@ package model
 
 import (
 	"crypto/ecdsa"
-	"errors"
 	"fmt"
 	"time"
 
@@ -46,12 +45,21 @@ func (t *AuthorizationTransaction) SignClientAssertion(key *ecdsa.PrivateKey, no
 
 // SignClientAssertion requires the client key bound at login.
 func (s *Session) SignClientAssertion(key *ecdsa.PrivateKey, now time.Time) (string, error) {
-	if s.ClientSigningKeyID == "" {
-		return "", errors.New("client assertion: session has no signing key ID")
+	if key == nil || s.ClientSigningKeyID == "" {
+		return "", ErrSigningKeyUnavailable
 	}
 	issuer := s.AuthorizationContext.AuthorizationServer.Issuer
 	assertion, _, err := signClientAssertion(key, s.ClientID, issuer, s.ClientSigningKeyID, now)
 	return assertion, err
+}
+
+// ClientSigningKeyID returns the kid used in client assertions.
+func ClientSigningKeyID(key *ecdsa.PrivateKey) (string, error) {
+	jwk, err := signingKeyJWK(key)
+	if err != nil {
+		return "", err
+	}
+	return jwk.Kid, nil
 }
 
 func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID string, now time.Time) (assertion, kid string, err error) {
@@ -61,19 +69,19 @@ func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID 
 	if err := ValidateAuthorizationServerOrigin(issuer); err != nil {
 		return "", "", fmt.Errorf("client assertion: invalid issuer: %w", err)
 	}
-	jwk, err := signingKeyJWK(key)
+	kid, err = ClientSigningKeyID(key)
 	if err != nil {
 		return "", "", fmt.Errorf("client assertion: %w", err)
 	}
-	if expectedKeyID != "" && jwk.Kid != expectedKeyID {
-		return "", "", errors.New("client assertion: signing key does not match the bound key ID")
+	if expectedKeyID != "" && kid != expectedKeyID {
+		return "", "", ErrSigningKeyUnavailable
 	}
 	jti, err := randomOAuthValue()
 	if err != nil {
 		return "", "", fmt.Errorf("client assertion: generate JWT ID: %w", err)
 	}
 
-	header := ClientAssertionHeader{Alg: commons.OAuthSigningAlgorithm, Kid: jwk.Kid}
+	header := ClientAssertionHeader{Alg: commons.OAuthSigningAlgorithm, Kid: kid}
 	claims := ClientAssertionClaims{
 		Issuer:    clientID,
 		Subject:   clientID,

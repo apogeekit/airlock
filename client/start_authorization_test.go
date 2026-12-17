@@ -168,7 +168,7 @@ func TestStartAuthorization(t *testing.T) {
 		{"success", server, []parReply{created}, nil, 1, ""},
 		{"success after nonce challenge", server, []parReply{challenge, created}, nil, 1, ""},
 		{"discovery fails", `{}`, nil, nil, 0, "discover authorization"},
-		{"PAR transport fails", server, []parReply{{err: transportErr}}, nil, 0, transportErr.Error()},
+		{"PAR transport fails", server, []parReply{{err: transportErr}}, nil, 0, "DPoP request failed"},
 		{"PAR rejected", server, []parReply{rejected}, nil, 0, "unexpected HTTP status 400"},
 		{"PAR retry rejected", server, []parReply{challenge, rejected}, nil, 0, "unexpected HTTP status 400"},
 		{"PAR missing nonce", server, []parReply{{status: http.StatusCreated, body: parResponseJSON}}, nil, 0, "DPoP-Nonce"},
@@ -208,6 +208,9 @@ func TestStartAuthorization(t *testing.T) {
 			if tt.wantErr != "" {
 				if redirect != "" || err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("got URL %t, error %v; want no URL and error containing %q", redirect != "", err, tt.wantErr)
+				}
+				if len(tt.par) > 0 && tt.par[0].err != nil && (!errors.Is(err, transportErr) || strings.Contains(err.Error(), transportErr.Error())) {
+					t.Error("expected a redacted transport error preserving the cause")
 				}
 				if tt.saveErr != nil {
 					var storageErr *model.StorageError

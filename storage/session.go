@@ -43,6 +43,8 @@ type RefreshableSessionStore interface {
 	// Cancellation stops the wait, not the rotation. Never replay a spent token.
 	// Commit atomically before success. Return ErrSessionNotFound on deletion
 	// or ErrSessionChanged on replacement, even if the ID was reused.
+	// Invalidate the attempted revision on ErrInvalidGrant or ErrTokenSubjectMismatch.
+	// Block reuse on ErrRefreshUncertain or a failed commit after rotation.
 	Refresh(ctx context.Context, sessionID string, expected *model.Session, refresh RefreshFunc) error
 }
 
@@ -57,6 +59,7 @@ type MemorySessionStore struct {
 type storedSession struct {
 	snapshot  *model.Session
 	lastSpent [sha256.Size]byte
+	uncertain bool
 }
 
 func (s storedSession) spent(token string) bool {
@@ -108,6 +111,7 @@ func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session
 		return ErrSessionChanged
 	}
 	entry.snapshot = snapshot
+	entry.uncertain = false
 	s.sessions[key] = entry
 	return nil
 }
@@ -116,15 +120,18 @@ func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session
 func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*model.Session, error) {
 	key := sessionKey(sessionID)
 	s.mu.RLock()
-	session := s.sessions[key].snapshot
+	entry := s.sessions[key]
 	s.mu.RUnlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if session == nil {
+	if entry.snapshot == nil {
 		return nil, ErrSessionNotFound
 	}
-	return session.Clone()
+	if entry.uncertain {
+		return nil, model.ErrRefreshUncertain
+	}
+	return entry.snapshot.Clone()
 }
 
 // Delete removes the session identified by sessionID.
@@ -160,6 +167,10 @@ func (s *MemorySessionStore) Refresh(ctx context.Context, sessionID string, expe
 			s.mu.Unlock()
 			return ErrSessionNotFound
 		}
+		if entry.uncertain {
+			s.mu.Unlock()
+			return model.ErrRefreshUncertain
+		}
 		if !expected.SameLogin(current) || entry.spent(current.RefreshToken) {
 			s.mu.Unlock()
 			return ErrSessionChanged
@@ -192,36 +203,48 @@ func (s *MemorySessionStore) runRefresh(ctx context.Context, key [sha256.Size]by
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	var snapshot *model.Session
-	err := errors.New("session refresh interrupted")
+	err := model.ErrRefreshUncertain
 	defer func() {
 		if recover() != nil {
-			err = errors.New("session refresh callback panicked")
+			err = model.ErrRefreshUncertain
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		entry := s.sessions[key]
-		if snapshot != nil && pending.original.RefreshToken != snapshot.RefreshToken &&
-			pending.original.SameLogin(entry.snapshot) {
-			// The token is spent even if a concurrent Save prevents this commit.
-			entry.lastSpent = sha256.Sum256([]byte(pending.original.RefreshToken))
-		}
-		switch {
-		case entry.snapshot == nil:
-			err = ErrSessionNotFound
-		case entry.snapshot != pending.original:
-			err = ErrSessionChanged
-		case err == nil && snapshot != nil:
-			entry.snapshot = snapshot
-		}
-		if entry.snapshot != nil {
-			s.sessions[key] = entry
-		}
+		pending.err = s.finishRefresh(key, pending.original, snapshot, err)
 		delete(s.refreshing, key)
-		pending.err = err
 		close(pending.done)
 	}()
 
 	snapshot, err = pending.replace(ctx, refresh)
+}
+
+// Apply the outcome and the revision check under the same lock.
+func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, original, next *model.Session, err error) error {
+	entry := s.sessions[key]
+	if entry.snapshot == nil {
+		return ErrSessionNotFound
+	}
+	rejected := errors.Is(err, model.ErrInvalidGrant) || errors.Is(err, model.ErrTokenSubjectMismatch)
+	if rejected && entry.snapshot == original {
+		delete(s.sessions, key)
+		return err
+	}
+
+	var storageErr *model.StorageError
+	uncertain := errors.Is(err, model.ErrRefreshUncertain) || errors.As(err, &storageErr)
+	rotated := next != nil && original.RefreshToken != next.RefreshToken
+	if (rotated || rejected || uncertain) && original.SameLogin(entry.snapshot) {
+		// A competing Save may have retained the consumed token.
+		entry.lastSpent = sha256.Sum256([]byte(original.RefreshToken))
+		entry.uncertain = uncertain && entry.snapshot.RefreshToken == original.RefreshToken
+	}
+	if entry.snapshot != original {
+		err = ErrSessionChanged
+	} else if err == nil && next != nil {
+		entry.snapshot = next
+	}
+	s.sessions[key] = entry
+	return err
 }
 
 func (r *sessionRefresh) replace(ctx context.Context, refresh RefreshFunc) (*model.Session, error) {
@@ -233,7 +256,11 @@ func (r *sessionRefresh) replace(ctx context.Context, refresh RefreshFunc) (*mod
 	if err != nil || next == nil {
 		return nil, err
 	}
-	return next.Clone()
+	snapshot, err := next.Clone()
+	if err != nil {
+		return nil, &model.StorageError{Cause: err}
+	}
+	return snapshot, nil
 }
 
 func (*MemorySessionStore) String() string     { return "MemorySessionStore{redacted}" }
