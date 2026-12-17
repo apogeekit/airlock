@@ -113,28 +113,34 @@ func validateES256Header(fields map[string]json.RawMessage) error {
 }
 
 func validateES256Key(key *ecdsa.PrivateKey) error {
+	_, err := cloneES256Key(key)
+	return err
+}
+
+// cloneES256Key validates the key and returns an independent copy of it.
+func cloneES256Key(key *ecdsa.PrivateKey) (*ecdsa.PrivateKey, error) {
 	switch {
 	case key == nil:
-		return errors.New("private key is required")
+		return nil, errors.New("private key is required")
 	case key.Curve != elliptic.P256():
-		return errors.New(commons.OAuthSigningAlgorithm + " requires a P-256 private key")
+		return nil, errors.New(commons.OAuthSigningAlgorithm + " requires a P-256 private key")
 	case key.D == nil || key.X == nil || key.Y == nil:
-		return errors.New("incomplete P-256 private key")
+		return nil, errors.New("incomplete P-256 private key")
 	}
 
 	scalar, err := key.Bytes()
 	if err != nil {
-		return fmt.Errorf("invalid P-256 private key: %w", err)
+		return nil, fmt.Errorf("invalid P-256 private key: %w", err)
 	}
 	// Bytes validates the scalar and public point separately, not as a pair.
 	derived, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), scalar)
 	if err != nil {
-		return fmt.Errorf("invalid P-256 private key: %w", err)
+		return nil, fmt.Errorf("invalid P-256 private key: %w", err)
 	}
 	if !key.PublicKey.Equal(&derived.PublicKey) {
-		return errors.New("P-256 public key does not match the private scalar")
+		return nil, errors.New("P-256 public key does not match the private scalar")
 	}
-	return nil
+	return derived, nil
 }
 
 func encodeES256Signature(r, s *big.Int) string {

@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"strings"
@@ -15,6 +16,12 @@ import (
 type DPoPNonceStore struct {
 	mu       sync.RWMutex
 	byOrigin map[string]string
+}
+
+func (s *DPoPNonceStore) clone() *DPoPNonceStore {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &DPoPNonceStore{byOrigin: maps.Clone(s.byOrigin)}
 }
 
 // Get returns the nonce for targetURL's origin, or "" if none is known.

@@ -7,8 +7,8 @@ a server-side session.
 ## Configure the client
 
 Use your application's P-256 `signingKey` to build the metadata and publish
-the resulting JSON at `metadata.ClientID`. Create the client and transaction
-store once and share them across requests.
+the resulting JSON at `metadata.ClientID`. Create the client and stores once
+and share them across requests.
 
 ```go
 publicKeySEC1, err := signingKey.PublicKey.Bytes()
@@ -25,6 +25,7 @@ if err != nil {
 }
 
 store := storage.NewMemoryTransactionStore()
+var sessions storage.SessionStore = storage.NewMemorySessionStore()
 oauth, err := client.NewATProtoOAuthClient(
     httpclient.NewHttpClient(nil),
     net.DefaultResolver,
@@ -77,7 +78,13 @@ if err != nil {
     http.Error(w, "Could not complete sign-in", http.StatusBadRequest)
     return
 }
-// Store session on the server. Give the browser only an opaque session ID.
+// Rotate the browser session ID after sign-in (using crypto/rand).
+authenticatedID := rand.Text()
+if err := sessions.Save(r.Context(), authenticatedID, session); err != nil {
+    http.Error(w, "Could not save session", http.StatusInternalServerError)
+    return
+}
+// Give the browser only authenticatedID in a secure, HttpOnly cookie.
 ```
 
 The pending login has a ten-minute deadline. Airlock consumes it once, even
@@ -89,6 +96,26 @@ Use `session.Scope` for the permissions actually granted. A zero
 Keep the session and its DPoP key together. Do not log the callback query or
 tokens, or send the session to the browser. JSON omits the credentials and
 cannot restore a usable session.
+
+## Store authenticated sessions
+
+Use `sessions.Get(ctx, authenticatedID)` on later requests. Each call returns
+an independent copy. Call `Save` again to persist token or nonce changes, and
+`Delete` on logout. `Get` and `Delete` return `storage.ErrSessionNotFound` for
+a missing ID. Never use the DID as the key: one account can have multiple
+sessions with different DPoP keys.
+
+`MemorySessionStore` keeps sessions until deletion or process exit, even if
+the access token expires. Individual operations are safe for concurrent use;
+a `Get` followed by a `Save` is not an atomic update.
+
+To implement a durable `storage.SessionStore`, create a `model.SessionCipher`
+with `model.NewSessionCipher(key)`. Store the bytes from
+`cipher.Seal(sessionID, session)` and restore them with `cipher.Open(sessionID, data)`.
+The encrypted record binds the tokens, DPoP private key, per-origin nonces,
+handle and authorization context to that ID. Index records by the SHA-256
+digest of the ID rather than storing a usable cookie value. Keep the dedicated
+random AES key outside the database and rotate it before 2^32 writes per key.
 
 ## Checks
 

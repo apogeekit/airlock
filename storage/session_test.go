@@ -1,0 +1,228 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/apogeekit/airlock/model"
+)
+
+func authenticatedSession(t *testing.T) *model.Session {
+	t.Helper()
+	handle, err := model.NewHandle("alice.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := &model.AuthorizationContext{
+		Identity: model.Identity{Handle: handle, DID: "did:web:alice.example.com", PDS: "https://pds.example"},
+		AuthorizationServer: model.AuthorizationServerMetadata{
+			Issuer:                        "https://auth.example",
+			TokenEndpoint:                 "https://auth.example/token",
+			ScopesSupported:               []string{"atproto"},
+			RequireRequestURIRegistration: new(true),
+		},
+	}
+	client := &model.ClientMetadata{
+		ClientID:     "https://app.example/oauth/client-metadata.json",
+		RedirectURIs: []string{"https://app.example/oauth/callback"},
+		Scope:        "atproto",
+		JWKS:         model.JWKS{Keys: []model.JWK{{Kid: "client-key"}}},
+	}
+	tx, err := model.NewAuthorizationTransaction(auth, client, client.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.DPoPNonces().Set(auth.AuthorizationServer.TokenEndpoint, "token-nonce"); err != nil {
+		t.Fatal(err)
+	}
+	session, err := model.NewSession(tx, &model.TokenResponse{
+		AccessToken: "private-access", RefreshToken: "private-refresh", TokenType: "DPoP",
+		ExpiresIn: new(int64(3600)), Scope: "atproto", Subject: auth.Identity.DID,
+	}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return session
+}
+
+func TestMemorySessionStoreLifecycle(t *testing.T) {
+	var store SessionStore = NewMemorySessionStore()
+	ctx := t.Context()
+	phone, laptop := authenticatedSession(t), authenticatedSession(t)
+	phone.AccessTokenExpiresAt = time.Now().Add(-time.Hour)
+	laptop.RefreshToken, laptop.AccessTokenExpiresAt = "", time.Time{}
+	for id, session := range map[string]*model.Session{"phone": phone, "laptop": laptop} {
+		if err := store.Save(ctx, id, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := store.Get(ctx, phone.AuthorizationContext.Identity.DID); got != nil || !errors.Is(err, ErrSessionNotFound) {
+		t.Error("session was retrievable by DID")
+	}
+
+	got, err := store.Get(ctx, "phone")
+	if err != nil || got.AccessTokenExpiresAt != phone.AccessTokenExpiresAt || !got.DPoPKey().Equal(phone.DPoPKey()) {
+		t.Fatalf("lost the phone session when its access token expired: %v", err)
+	}
+	got.AccessToken, got.RefreshToken = "new-access", "new-refresh"
+	got.AccessTokenExpiresAt = time.Now().Add(time.Hour)
+	if err := got.DPoPNonces().Set("https://auth.example/token", "next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(ctx, "phone", got); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := store.Get(ctx, "phone")
+	if err != nil || updated.AccessToken != got.AccessToken || updated.RefreshToken != got.RefreshToken ||
+		updated.AccessTokenExpiresAt != got.AccessTokenExpiresAt || !updated.DPoPKey().Equal(phone.DPoPKey()) {
+		t.Fatalf("session update did not preserve credentials: %v", err)
+	}
+	if nonce, err := updated.DPoPNonces().Get("https://auth.example"); err != nil || nonce != "next" {
+		t.Error("session update lost the new nonce")
+	}
+
+	if err := store.Delete(ctx, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Get(ctx, "phone"); got != nil || !errors.Is(err, ErrSessionNotFound) {
+		t.Error("expected ErrSessionNotFound after deletion")
+	}
+	if err := store.Delete(ctx, "phone"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("second Delete: %v, want ErrSessionNotFound", err)
+	}
+	other, err := store.Get(ctx, "laptop")
+	if err != nil || other.AccessToken != laptop.AccessToken || !other.DPoPKey().Equal(laptop.DPoPKey()) ||
+		other.RefreshToken != "" || !other.AccessTokenExpiresAt.IsZero() {
+		t.Fatalf("changing the phone session affected another session for the same DID: %v", err)
+	}
+}
+
+func TestMemorySessionStoreIsolation(t *testing.T) {
+	var app struct{ sessions MemorySessionStore }
+	store := &app.sessions
+	ctx := t.Context()
+	session := authenticatedSession(t)
+	key, err := session.DPoPKey().Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "private-id"
+	if err := store.Save(ctx, id, session); err != nil {
+		t.Fatal(err)
+	}
+	// Mutate first the input to Save and then the result of Get.
+	for _, source := range []string{"Save input", "Get result"} {
+		session.AccessToken = "changed"
+		session.AuthorizationContext.AuthorizationServer.ScopesSupported[0] = "changed"
+		*session.AuthorizationContext.AuthorizationServer.RequireRequestURIRegistration = false
+		*session.DPoPKey() = ecdsa.PrivateKey{}
+		if err := session.DPoPNonces().Set("https://auth.example", "changed"); err != nil {
+			t.Fatal(err)
+		}
+
+		session, err = store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := session.AuthorizationContext.AuthorizationServer
+		if session.AccessToken != "private-access" || session.ClientSigningKeyID != "client-key" ||
+			session.AuthorizationContext.Identity.Handle.String() != "alice.example.com" ||
+			server.ScopesSupported[0] != "atproto" || !*server.RequireRequestURIRegistration {
+			t.Errorf("modifying %s changed the stored session", source)
+		}
+		if got, err := session.DPoPKey().Bytes(); err != nil || !bytes.Equal(got, key) {
+			t.Errorf("modifying %s changed the stored DPoP key", source)
+		}
+		if nonce, err := session.DPoPNonces().Get(server.TokenEndpoint); err != nil || nonce != "token-nonce" {
+			t.Errorf("modifying %s changed the stored nonce", source)
+		}
+	}
+	if log := fmt.Sprintf("%v %+v %#v %+v %#v", store, store, store, &app, &app); strings.Contains(log, "private-") {
+		t.Error("store formatting exposed session data")
+	}
+}
+
+func TestMemorySessionStoreInvalidInput(t *testing.T) {
+	var store MemorySessionStore
+	ctx := t.Context()
+	session := authenticatedSession(t)
+	for _, id := range []string{"", "  "} {
+		if err := store.Save(ctx, id, session); err == nil {
+			t.Error("Save accepted a blank ID")
+		}
+	}
+	if err := store.Save(ctx, "id", nil); err == nil {
+		t.Error("Save accepted a nil session")
+	}
+	if err := store.Save(ctx, "id", session); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var redacted model.Session
+	if err := json.Unmarshal(data, &redacted); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(ctx, "id", &redacted); err == nil {
+		t.Error("Save accepted a session restored from redacted JSON")
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	session.AccessToken = "changed"
+	if err := store.Save(canceled, "id", session); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled Save: %v", err)
+	}
+	if got, err := store.Get(canceled, "id"); got != nil || !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled Get: got session %t, error %v", got != nil, err)
+	}
+	if err := store.Delete(canceled, "id"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled Delete: %v", err)
+	}
+	*session.DPoPKey() = ecdsa.PrivateKey{}
+	if err := store.Save(ctx, "id", session); err == nil {
+		t.Error("Save accepted a damaged DPoP key")
+	}
+	if got, err := store.Get(ctx, "id"); err != nil || got.AccessToken != "private-access" {
+		t.Fatalf("failed operation changed the stored session: %v", err)
+	}
+}
+
+func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
+	var store MemorySessionStore
+	ctx := t.Context()
+	session := authenticatedSession(t)
+	var wg sync.WaitGroup
+	for range 32 {
+		wg.Go(func() {
+			if err := session.DPoPNonces().Set("https://pds.example", "pds-nonce"); err != nil {
+				t.Error(err)
+			}
+			if err := store.Save(ctx, "shared", session); err != nil {
+				t.Error(err)
+			}
+			got, err := store.Get(ctx, "shared")
+			if err == nil {
+				if !got.DPoPKey().Equal(session.DPoPKey()) || got.AccessToken != session.AccessToken {
+					t.Error("inconsistent session snapshot")
+				}
+				got.AuthorizationContext.AuthorizationServer.ScopesSupported[0] = "changed"
+			} else if !errors.Is(err, ErrSessionNotFound) {
+				t.Error(err)
+			}
+			if err := store.Delete(ctx, "shared"); err != nil && !errors.Is(err, ErrSessionNotFound) {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+}

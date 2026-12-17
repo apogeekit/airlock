@@ -64,6 +64,25 @@ func (s *Session) DPoPKey() *ecdsa.PrivateKey { return s.dpopKey }
 // DPoPNonces returns the session's per-origin nonces, including the token response nonce.
 func (s *Session) DPoPNonces() *DPoPNonceStore { return s.dpopNonces }
 
+// Clone returns an independent snapshot of an authenticated session. It rejects
+// incomplete sessions, including those decoded from ordinary JSON. Nonce updates
+// can run concurrently with Clone.
+func (s *Session) Clone() (*Session, error) {
+	if s == nil || s.ClientID == "" || s.AuthorizationContext.Identity.DID == "" ||
+		s.AccessToken == "" || s.Scope == "" || s.dpopNonces == nil {
+		return nil, errors.New("session: incomplete session")
+	}
+	key, err := cloneES256Key(s.dpopKey)
+	if err != nil {
+		return nil, err
+	}
+	clone := *s
+	clone.AuthorizationContext.AuthorizationServer = s.AuthorizationContext.AuthorizationServer.clone()
+	clone.dpopKey = key
+	clone.dpopNonces = s.dpopNonces.clone()
+	return &clone, nil
+}
+
 // Redact both ordinary formatting and Go-syntax dumps of session values and pointers.
 func (Session) String() string     { return "Session{redacted}" }
 func (s Session) GoString() string { return s.String() }

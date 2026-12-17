@@ -38,6 +38,20 @@ type AuthorizationServerMetadata struct {
 	RequireRequestURIRegistration              *bool    `json:"require_request_uri_registration,omitempty"` // Defaults to true when omitted.
 }
 
+func (m AuthorizationServerMetadata) clone() AuthorizationServerMetadata {
+	m.ScopesSupported = slices.Clone(m.ScopesSupported)
+	m.ResponseTypesSupported = slices.Clone(m.ResponseTypesSupported)
+	m.GrantTypesSupported = slices.Clone(m.GrantTypesSupported)
+	m.CodeChallengeMethodsSupported = slices.Clone(m.CodeChallengeMethodsSupported)
+	m.TokenEndpointAuthMethodsSupported = slices.Clone(m.TokenEndpointAuthMethodsSupported)
+	m.TokenEndpointAuthSigningAlgValuesSupported = slices.Clone(m.TokenEndpointAuthSigningAlgValuesSupported)
+	m.DPoPSigningAlgValuesSupported = slices.Clone(m.DPoPSigningAlgValuesSupported)
+	if m.RequireRequestURIRegistration != nil {
+		m.RequireRequestURIRegistration = new(*m.RequireRequestURIRegistration)
+	}
+	return m
+}
+
 // ParseAuthorizationServerMetadata decodes and validates AT Protocol OAuth metadata.
 func ParseAuthorizationServerMetadata(data []byte) (*AuthorizationServerMetadata, error) {
 	var metadata AuthorizationServerMetadata
