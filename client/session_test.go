@@ -186,8 +186,50 @@ func TestGetSessionNonceRetry(t *testing.T) {
 	}
 }
 
+func TestGetSessionUsesRotatedTokenAtNextRefreshWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		metadata, key := testClientCredentials(t)
+		store := storage.NewMemorySessionStore()
+		session := testRefreshSession(t, key)
+		if err := store.Save(ctx, "id", session); err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		client := sessionClient(t, func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			calls++
+			token := req.PostFormValue("refresh_token")
+			switch {
+			case calls == 1 && token == session.RefreshToken:
+				return dpopResponse(http.StatusOK, "first", io.NopCloser(strings.NewReader(tokenResponseJSON))), nil
+			case calls == 2 && token == "sensitive-refresh":
+				body := strings.ReplaceAll(tokenResponseJSON, "sensitive-", "next-")
+				return dpopResponse(http.StatusOK, "second", io.NopCloser(strings.NewReader(body))), nil
+			default:
+				return nil, errors.New("unexpected refresh or reuse of a spent token")
+			}
+		}, WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()), WithSessionStore(store))
+
+		first, err := client.GetSession(ctx, "id")
+		if err != nil || calls != 1 || first.RefreshToken != "sensitive-refresh" {
+			t.Fatalf("initial rotation: %v", err)
+		}
+		time.Sleep(time.Hour - model.DefaultRefreshBuffer - time.Nanosecond)
+		if got, err := client.GetSession(ctx, "id"); err != nil || calls != 1 || got.AccessToken != first.AccessToken {
+			t.Fatalf("unexpected refresh before the window: %v", err)
+		}
+		time.Sleep(time.Nanosecond)
+		got, err := client.GetSession(ctx, "id")
+		if err != nil || calls != 2 || got.AccessToken != "next-access" || got.RefreshToken != "next-refresh" {
+			t.Fatalf("second rotation at the refresh boundary: %v", err)
+		}
+	})
+}
+
 func TestGetSessionConcurrentRotation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
+		const callersPerSession = 32
 		ctx := t.Context()
 		metadata, key := testClientCredentials(t)
 		store := storage.NewMemorySessionStore()
@@ -205,7 +247,7 @@ func TestGetSessionConcurrentRotation(t *testing.T) {
 				return nil, errors.New("unexpected refresh token")
 			}
 			<-release
-			body := strings.Replace(tokenResponseJSON, "sensitive-refresh", id+"-rotated", 1)
+			body := strings.ReplaceAll(tokenResponseJSON, "sensitive-", id+"-")
 			return dpopResponse(http.StatusOK, "latest", io.NopCloser(strings.NewReader(body))), nil
 		}
 		options := []ClientOption{WithSessionStore(store), WithAuthorization(metadata, key, storage.NewMemoryTransactionStore())}
@@ -223,7 +265,7 @@ func TestGetSessionConcurrentRotation(t *testing.T) {
 				leader = getSessionAsync(leaderCtx, clients[0], id)
 				synctest.Wait()
 			}
-			for i := range 16 {
+			for i := range callersPerSession {
 				results[id] = append(results[id], getSessionAsync(ctx, clients[i%2], id))
 			}
 		}
@@ -236,7 +278,12 @@ func TestGetSessionConcurrentRotation(t *testing.T) {
 		if calls[0].Load() != 1 || calls[1].Load() != 1 {
 			t.Errorf("in-flight refreshes: phone %d, laptop %d; want one each", calls[0].Load(), calls[1].Load())
 		}
-		for id := range results {
+		for id, replies := range results {
+			for _, reply := range replies {
+				if len(reply) != 0 {
+					t.Errorf("%s caller returned before rotation completed", id)
+				}
+			}
 			old, err := store.Get(ctx, id)
 			if err != nil || old.RefreshToken != id || old.AccessToken != "sensitive-old-access" {
 				t.Errorf("incomplete snapshot during refresh: %v", err)
@@ -250,14 +297,15 @@ func TestGetSessionConcurrentRotation(t *testing.T) {
 		for id, replies := range results {
 			for _, reply := range replies {
 				got := <-reply
-				if got.err != nil || got.session == nil || got.session.AccessToken != "sensitive-access" ||
-					got.session.RefreshToken != id+"-rotated" || got.session.Scope != "atproto" {
+				if got.err != nil || got.session == nil || got.session.AccessToken != id+"-access" ||
+					got.session.RefreshToken != id+"-refresh" || got.session.Scope != "atproto" {
 					t.Fatalf("incorrect refresh result for %s: %v", id, got.err)
 				}
 				got.session.RefreshToken = "changed"
 			}
 			stored, err := store.Get(ctx, id)
-			if err != nil || stored.RefreshToken != id+"-rotated" || stored.AccessTokenLifetime != time.Hour {
+			if err != nil || stored.AccessToken != id+"-access" || stored.RefreshToken != id+"-refresh" ||
+				stored.AccessTokenLifetime != time.Hour {
 				t.Fatalf("rotation was not persisted for %s: %v", id, err)
 			}
 			if nonce, err := stored.DPoPNonces().Get(tokenEndpoint); err != nil || nonce != "latest" {
