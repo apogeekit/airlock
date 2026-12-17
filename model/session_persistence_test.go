@@ -62,8 +62,8 @@ func TestSessionCipherRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got.AuthorizationContext, session.AuthorizationContext) ||
 		got.ClientID != session.ClientID || got.ClientSigningKeyID != session.ClientSigningKeyID ||
 		got.AccessToken != tokens.AccessToken || got.RefreshToken != tokens.RefreshToken ||
-		!got.AccessTokenExpiresAt.Equal(session.AccessTokenExpiresAt) || got.Scope != session.Scope ||
-		!got.DPoPKey().Equal(session.DPoPKey()) {
+		!got.AccessTokenExpiresAt.Equal(session.AccessTokenExpiresAt) || got.AccessTokenLifetime != session.AccessTokenLifetime ||
+		got.Scope != session.Scope || !got.DPoPKey().Equal(session.DPoPKey()) {
 		t.Fatal("restored session lost authorization context, credentials or key binding")
 	}
 	for target, want := range map[string]string{

@@ -46,6 +46,7 @@ type sessionRecord struct {
 	AccessToken          string                      `json:"access_token"`
 	RefreshToken         string                      `json:"refresh_token"`
 	AccessTokenExpiresAt time.Time                   `json:"access_token_expires_at"`
+	AccessTokenLifetime  time.Duration               `json:"access_token_lifetime_ns,omitempty"`
 	Scope                string                      `json:"scope"`
 	DPoPKey              []byte                      `json:"dpop_key"`
 	DPoPNonces           map[string]string           `json:"dpop_nonces"`
@@ -88,6 +89,7 @@ func (c *SessionCipher) Seal(sessionID string, session *Session) ([]byte, error)
 		AccessToken:          snapshot.AccessToken,
 		RefreshToken:         snapshot.RefreshToken,
 		AccessTokenExpiresAt: snapshot.AccessTokenExpiresAt.UTC(),
+		AccessTokenLifetime:  snapshot.AccessTokenLifetime,
 		Scope:                snapshot.Scope,
 		DPoPKey:              key,
 		DPoPNonces:           snapshot.dpopNonces.byOrigin,
@@ -132,6 +134,7 @@ func (c *SessionCipher) Open(sessionID string, sealed []byte) (*Session, error) 
 		AccessToken:          record.AccessToken,
 		RefreshToken:         record.RefreshToken,
 		AccessTokenExpiresAt: record.AccessTokenExpiresAt,
+		AccessTokenLifetime:  record.AccessTokenLifetime,
 		Scope:                record.Scope,
 		dpopKey:              key,
 		dpopNonces:           &DPoPNonceStore{byOrigin: record.DPoPNonces},

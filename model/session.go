@@ -6,24 +6,25 @@ import (
 	"time"
 )
 
-// Session is an authenticated AT Protocol session. Keep it on the server.
-// JSON omits the credentials and cannot be used to restore the session.
+const DefaultRefreshBuffer = 30 * time.Second
+
+// Session is a server-side AT Protocol session. JSON omits credentials.
 type Session struct {
 	AuthorizationContext AuthorizationContext
 	ClientID             string
 	ClientSigningKeyID   string
 
-	AccessToken          string    `json:"-"`
-	RefreshToken         string    `json:"-"`
-	AccessTokenExpiresAt time.Time // Zero if the server did not supply a lifetime.
-	Scope                string    // Granted scopes, not the scopes originally requested.
+	AccessToken          string        `json:"-"`
+	RefreshToken         string        `json:"-"`
+	AccessTokenExpiresAt time.Time     // Zero if unknown.
+	AccessTokenLifetime  time.Duration // Original expires_in, or zero.
+	Scope                string        // Granted scopes.
 
 	dpopKey    *ecdsa.PrivateKey
 	dpopNonces *DPoPNonceStore
 }
 
 // NewSession binds a token response to the initiating account and DPoP key.
-// It does not retain the transaction, its state, or its PKCE verifier.
 func NewSession(transaction *AuthorizationTransaction, tokens *TokenResponse, now time.Time) (*Session, error) {
 	if transaction == nil || tokens == nil {
 		return nil, errors.New("session: transaction and token response are required")
@@ -41,9 +42,11 @@ func NewSession(transaction *AuthorizationTransaction, tokens *TokenResponse, no
 		return nil, err
 	}
 
+	var lifetime time.Duration
 	var expiresAt time.Time
 	if tokens.ExpiresIn != nil {
-		expiresAt = now.Add(time.Duration(*tokens.ExpiresIn) * time.Second)
+		lifetime = time.Duration(*tokens.ExpiresIn) * time.Second
+		expiresAt = now.Add(lifetime)
 	}
 	return &Session{
 		AuthorizationContext: transaction.AuthorizationContext,
@@ -52,21 +55,41 @@ func NewSession(transaction *AuthorizationTransaction, tokens *TokenResponse, no
 		AccessToken:          tokens.AccessToken,
 		RefreshToken:         tokens.RefreshToken,
 		AccessTokenExpiresAt: expiresAt,
+		AccessTokenLifetime:  lifetime,
 		Scope:                tokens.Scope,
 		dpopKey:              transaction.dpopKey,
 		dpopNonces:           transaction.dpopNonces,
 	}, nil
 }
 
+// IsAccessTokenExpired returns true at or after a known deadline.
+func (s *Session) IsAccessTokenExpired(now time.Time) bool {
+	return !s.AccessTokenExpiresAt.IsZero() && !now.Before(s.AccessTokenExpiresAt)
+}
+
+func (s *Session) CanRefresh() bool {
+	return s.RefreshToken != ""
+}
+
+// NeedsRefresh applies the buffer only to refreshable tokens, capped at
+// half the original lifetime when known.
+func (s *Session) NeedsRefresh(now time.Time, buffer time.Duration) bool {
+	if buffer <= 0 || !s.CanRefresh() {
+		return s.IsAccessTokenExpired(now)
+	}
+	if s.AccessTokenLifetime > 0 {
+		buffer = min(buffer, s.AccessTokenLifetime/2)
+	}
+	return s.IsAccessTokenExpired(now.Add(buffer))
+}
+
 // DPoPKey returns the private key to which the tokens are bound.
 func (s *Session) DPoPKey() *ecdsa.PrivateKey { return s.dpopKey }
 
-// DPoPNonces returns the session's per-origin nonces, including the token response nonce.
+// DPoPNonces returns the session's per-origin nonces.
 func (s *Session) DPoPNonces() *DPoPNonceStore { return s.dpopNonces }
 
-// Clone returns an independent snapshot of an authenticated session. It rejects
-// incomplete sessions, including those decoded from ordinary JSON. Nonce updates
-// can run concurrently with Clone.
+// Clone snapshots a complete session, even during concurrent nonce updates.
 func (s *Session) Clone() (*Session, error) {
 	if s == nil || s.ClientID == "" || s.AuthorizationContext.Identity.DID == "" ||
 		s.AccessToken == "" || s.Scope == "" || s.dpopNonces == nil {
@@ -83,6 +106,5 @@ func (s *Session) Clone() (*Session, error) {
 	return &clone, nil
 }
 
-// Redact both ordinary formatting and Go-syntax dumps of session values and pointers.
 func (Session) String() string     { return "Session{redacted}" }
 func (s Session) GoString() string { return s.String() }

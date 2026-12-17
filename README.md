@@ -117,6 +117,17 @@ handle and authorization context to that ID. Index records by the SHA-256
 digest of the ID rather than storing a usable cookie value. Keep the dedicated
 random AES key outside the database and rotate it before 2^32 writes per key.
 
+## Check whether to refresh
+
+`session.NeedsRefresh(now, model.DefaultRefreshBuffer)` checks 30 seconds
+ahead, capped at half the token lifetime. Pass zero or use
+`session.IsAccessTokenExpired(now)` to check only the deadline.
+
+If `session.CanRefresh()` is false, `NeedsRefresh` becomes true only at
+expiry, when a new login is required. Update `AccessTokenLifetime` and
+`AccessTokenExpiresAt` together. If `expires_in` is absent, zero both fields
+and rely on server rejection instead of time-based refresh.
+
 ## Checks
 
 Requires Go 1.26 or later. The race check also requires cgo and a supported C compiler.

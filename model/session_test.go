@@ -51,7 +51,8 @@ func TestNewSession(t *testing.T) {
 		t.Error("session lost the account, server metadata or client binding")
 	}
 	if session.AccessToken != tokens.AccessToken || session.RefreshToken != tokens.RefreshToken ||
-		session.Scope != "atproto" || !session.AccessTokenExpiresAt.Equal(now.Add(time.Hour)) {
+		session.Scope != "atproto" || session.AccessTokenLifetime != time.Hour ||
+		!session.AccessTokenExpiresAt.Equal(now.Add(time.Hour)) {
 		t.Error("session does not reflect the issued tokens, lifetime and granted scope")
 	}
 	if session.DPoPKey() != tx.DPoPKey() || session.DPoPNonces() != tx.DPoPNonces() {
@@ -60,8 +61,83 @@ func TestNewSession(t *testing.T) {
 
 	tokens.RefreshToken, tokens.ExpiresIn = "", nil
 	session, err = NewSession(tx, tokens, now)
-	if err != nil || session == nil || session.RefreshToken != "" || !session.AccessTokenExpiresAt.IsZero() {
+	if err != nil || session == nil || session.CanRefresh() ||
+		!session.AccessTokenExpiresAt.IsZero() || session.AccessTokenLifetime != 0 {
 		t.Fatalf("expected no refresh token and unknown expiry, got error %v", err)
+	}
+}
+
+func TestSessionRefreshTiming(t *testing.T) {
+	deadline := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	session := &Session{AccessTokenExpiresAt: deadline, RefreshToken: "private-refresh"}
+	for _, tt := range []struct {
+		name      string
+		remaining time.Duration
+		buffer    time.Duration
+		expired   bool
+		refresh   bool
+	}{
+		{"before window", 30*time.Second + time.Nanosecond, DefaultRefreshBuffer, false, false},
+		{"start of window", 30 * time.Second, DefaultRefreshBuffer, false, true},
+		{"in window", 2 * time.Second, DefaultRefreshBuffer, false, true},
+		{"custom buffer", 2 * time.Second, time.Second, false, false},
+		{"disabled", time.Nanosecond, 0, false, false},
+		{"deadline", 0, 0, true, true},
+		{"negative buffer cannot delay expiry", 0, -time.Second, true, true},
+		{"past deadline", -time.Nanosecond, DefaultRefreshBuffer, true, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := deadline.Add(-tt.remaining)
+			if got := session.IsAccessTokenExpired(now); got != tt.expired {
+				t.Errorf("IsAccessTokenExpired = %t, want %t", got, tt.expired)
+			}
+			if got := session.NeedsRefresh(now, tt.buffer); got != tt.refresh {
+				t.Errorf("NeedsRefresh = %t, want %t", got, tt.refresh)
+			}
+		})
+	}
+}
+
+func TestSessionUnknownExpiration(t *testing.T) {
+	session := &Session{RefreshToken: "private-refresh"}
+	if !session.CanRefresh() {
+		t.Fatal("an unknown deadline should not prevent refresh after a server rejection")
+	}
+	start := time.Now()
+	for _, now := range []time.Time{time.Time{}, start, start.Add(24 * time.Hour)} {
+		if session.IsAccessTokenExpired(now) || session.NeedsRefresh(now, DefaultRefreshBuffer) {
+			t.Error("an unknown deadline triggered expiration or proactive refresh")
+		}
+	}
+}
+
+func TestSessionWithoutRefreshToken(t *testing.T) {
+	deadline := time.Now()
+	session := &Session{AccessTokenExpiresAt: deadline}
+	if session.CanRefresh() || session.NeedsRefresh(deadline.Add(-time.Nanosecond), DefaultRefreshBuffer) {
+		t.Error("a valid token without a refresh token should remain usable up to the deadline")
+	}
+	if !session.IsAccessTokenExpired(deadline) || !session.NeedsRefresh(deadline, DefaultRefreshBuffer) {
+		t.Error("an expired token without a refresh token requires a new login")
+	}
+}
+
+func TestSessionShortAccessTokenLifetime(t *testing.T) {
+	tx, tokens := sessionInputs(t)
+	tokens.ExpiresIn = new(int64(1))
+	now := time.Now()
+	session, err := NewSession(tx, tokens, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midpoint := now.Add(500 * time.Millisecond)
+	if session.NeedsRefresh(now, DefaultRefreshBuffer) ||
+		session.NeedsRefresh(midpoint.Add(-time.Nanosecond), DefaultRefreshBuffer) ||
+		!session.NeedsRefresh(midpoint, DefaultRefreshBuffer) {
+		t.Error("a one-second token should enter the default refresh window at 500ms")
+	}
+	if session.NeedsRefresh(midpoint, 100*time.Millisecond) {
+		t.Error("the lifetime cap should not increase a smaller configured buffer")
 	}
 }
 
