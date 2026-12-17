@@ -1,6 +1,7 @@
 package client
 
 import (
+	"crypto/ecdsa"
 	"errors"
 	"io"
 	"net/http"
@@ -29,34 +30,27 @@ func testTokenTransaction(t *testing.T) *model.AuthorizationTransaction {
 	return tx
 }
 
-func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
-	const code = "sensitive+code%2B&more=1"
-	tx := testTokenTransaction(t)
-	signingKey := testDPoPKey(t)
-	dpopKey, nonces := tx.DPoPKey(), tx.DPoPNonces()
-	wantForm := url.Values{
-		"grant_type":            {"authorization_code"},
-		"code":                  {code},
-		"client_id":             {tx.ClientID},
-		"redirect_uri":          {tx.RedirectURI},
-		"code_verifier":         {tx.PKCE.Verifier},
-		"client_assertion_type": {jwtBearerAssertionType},
-	}
+func tokenNonceChallenge(
+	t *testing.T,
+	wantForm url.Values,
+	issuer, initialNonce string,
+	signingKey, dpopKey *ecdsa.PrivateKey,
+) roundTripFunc {
+	t.Helper()
 	challenge := &trackedMetadataBody{Reader: strings.NewReader(dpopChallenge)}
 	final := &trackedMetadataBody{Reader: strings.NewReader(tokenResponseJSON)}
 	var attempts int
 	var lastProofID, lastAssertionID string
-	client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	t.Cleanup(func() {
+		if attempts != 2 || !challenge.closed || !final.closed {
+			t.Errorf("expected two attempts with closed bodies, got %d attempts, closed %t/%t", attempts, challenge.closed, final.closed)
+		}
+	})
+	return func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
-		if req.URL.String() == dpopEndpoint {
-			return dpopResponse(http.StatusCreated, "from-par", io.NopCloser(strings.NewReader(parResponseJSON))), nil
-		}
 		attempts++
-		if attempts > 2 || req.Method != http.MethodPost || req.URL.String() != tokenEndpoint {
-			t.Fatal("unexpected token request")
-		}
-		if req.GetBody != nil {
-			t.Error("transport must not be able to replay the code")
+		if attempts > 2 || req.Method != http.MethodPost || req.URL.String() != tokenEndpoint || req.GetBody != nil {
+			t.Fatal("expected a non-replayable token endpoint POST")
 		}
 		if req.Header.Get("Content-Type") != "application/x-www-form-urlencoded" || req.Header.Get("Accept") != "application/json" {
 			t.Error("expected a form POST accepting JSON")
@@ -74,8 +68,7 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 		}
 		var assertion model.ClientAssertionClaims
 		verifyJWTClaims(t, req.PostForm.Get("client_assertion"), &signingKey.PublicKey, &assertion)
-		if assertion.Issuer != tx.ClientID || assertion.Subject != tx.ClientID ||
-			assertion.Audience != tx.AuthorizationContext.AuthorizationServer.Issuer {
+		if assertion.Issuer != wantForm.Get("client_id") || assertion.Subject != assertion.Issuer || assertion.Audience != issuer {
 			t.Fatal("incorrect assertion binding")
 		}
 		if proof.JWTID == "" || proof.JWTID == lastProofID || assertion.JWTID == "" || assertion.JWTID == lastAssertionID {
@@ -84,11 +77,11 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 		lastProofID, lastAssertionID = proof.JWTID, assertion.JWTID
 		req.PostForm.Del("client_assertion")
 		if !reflect.DeepEqual(req.PostForm, wantForm) {
-			t.Fatal("token form did not contain exactly the authorization code grant parameters")
+			t.Fatal("unexpected token grant parameters")
 		}
 		if attempts == 1 {
-			if proof.Nonce != "from-par" {
-				t.Fatal("first attempt did not reuse the PAR nonce")
+			if proof.Nonce != initialNonce {
+				t.Fatal("first attempt did not reuse the previous nonce")
 			}
 			return dpopResponse(http.StatusBadRequest, "challenge", challenge), nil
 		}
@@ -96,6 +89,29 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 			t.Fatal("retry did not close the challenge and use its nonce")
 		}
 		return dpopResponse(http.StatusOK, "latest", final), nil
+	}
+}
+
+func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
+	const code = "sensitive+code%2B&more=1"
+	tx := testTokenTransaction(t)
+	signingKey := testDPoPKey(t)
+	dpopKey, nonces := tx.DPoPKey(), tx.DPoPNonces()
+	wantForm := url.Values{
+		"grant_type":            {"authorization_code"},
+		"code":                  {code},
+		"client_id":             {tx.ClientID},
+		"redirect_uri":          {tx.RedirectURI},
+		"code_verifier":         {tx.PKCE.Verifier},
+		"client_assertion_type": {jwtBearerAssertionType},
+	}
+	grant := tokenNonceChallenge(t, wantForm, tx.AuthorizationContext.AuthorizationServer.Issuer, "from-par", signingKey, dpopKey)
+	client := newHTTPOnlyTestClient(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.String() == dpopEndpoint {
+			req.Body.Close()
+			return dpopResponse(http.StatusCreated, "from-par", io.NopCloser(strings.NewReader(parResponseJSON))), nil
+		}
+		return grant(req)
 	}))
 	client.signingKey = signingKey
 	if _, err := client.pushAuthorizationRequest(t.Context(), tx, signingKey, "alice.example.com"); err != nil {
@@ -110,8 +126,8 @@ func TestExchangeAuthorizationCodeNonceRetry(t *testing.T) {
 		AccessToken: "sensitive-access", TokenType: "DPoP", ExpiresIn: new(int64(3600)),
 		RefreshToken: "sensitive-refresh", Scope: "atproto", Subject: tx.AuthorizationContext.Identity.DID,
 	}
-	if !reflect.DeepEqual(got, want) || attempts != 2 || !final.closed {
-		t.Fatalf("expected the complete response after one retry; attempts = %d, closed = %t", attempts, final.closed)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatal("expected the complete token response after one retry")
 	}
 	if tx.Scope != "atproto transition:generic" {
 		t.Error("exchange overwrote the originally requested scopes")

@@ -32,34 +32,40 @@ func NewSession(transaction *AuthorizationTransaction, tokens *TokenResponse, no
 	if transaction.IsExpired(now) {
 		return nil, ErrLoginNotFound
 	}
-	if transaction.ClientID == "" || transaction.dpopKey == nil || transaction.dpopNonces == nil {
-		return nil, errors.New("session: incomplete authorization transaction")
+	session := Session{
+		AuthorizationContext: transaction.AuthorizationContext,
+		ClientID:             transaction.ClientID,
+		ClientSigningKeyID:   transaction.ClientSigningKeyID,
+		dpopKey:              transaction.dpopKey,
+		dpopNonces:           transaction.dpopNonces,
+	}
+	return session.WithTokens(tokens, now)
+}
+
+// WithTokens returns an updated session sharing the original DPoP key and nonces.
+func (s Session) WithTokens(tokens *TokenResponse, now time.Time) (*Session, error) {
+	if tokens == nil || s.ClientID == "" || s.dpopKey == nil || s.dpopNonces == nil {
+		return nil, errors.New("session: incomplete session or missing token response")
 	}
 	if err := tokens.validate(); err != nil {
 		return nil, err
 	}
-	if err := tokens.ValidateSubject(transaction.AuthorizationContext.Identity.DID); err != nil {
+	if err := tokens.ValidateSubject(s.AuthorizationContext.Identity.DID); err != nil {
 		return nil, err
 	}
 
-	var lifetime time.Duration
-	var expiresAt time.Time
-	if tokens.ExpiresIn != nil {
-		lifetime = time.Duration(*tokens.ExpiresIn) * time.Second
-		expiresAt = now.Add(lifetime)
+	s.AccessToken = tokens.AccessToken
+	s.Scope = tokens.Scope
+	if tokens.RefreshToken != "" { // Rotation is optional (RFC 6749 §6).
+		s.RefreshToken = tokens.RefreshToken
 	}
-	return &Session{
-		AuthorizationContext: transaction.AuthorizationContext,
-		ClientID:             transaction.ClientID,
-		ClientSigningKeyID:   transaction.ClientSigningKeyID,
-		AccessToken:          tokens.AccessToken,
-		RefreshToken:         tokens.RefreshToken,
-		AccessTokenExpiresAt: expiresAt,
-		AccessTokenLifetime:  lifetime,
-		Scope:                tokens.Scope,
-		dpopKey:              transaction.dpopKey,
-		dpopNonces:           transaction.dpopNonces,
-	}, nil
+	s.AccessTokenLifetime = 0
+	s.AccessTokenExpiresAt = time.Time{}
+	if tokens.ExpiresIn != nil {
+		s.AccessTokenLifetime = time.Duration(*tokens.ExpiresIn) * time.Second
+		s.AccessTokenExpiresAt = now.Add(s.AccessTokenLifetime)
+	}
+	return &s, nil
 }
 
 // IsAccessTokenExpired returns true at or after a known deadline.

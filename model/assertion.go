@@ -44,6 +44,16 @@ func (t *AuthorizationTransaction) SignClientAssertion(key *ecdsa.PrivateKey, no
 	return assertion, err
 }
 
+// SignClientAssertion requires the client key bound at login.
+func (s *Session) SignClientAssertion(key *ecdsa.PrivateKey, now time.Time) (string, error) {
+	if s.ClientSigningKeyID == "" {
+		return "", errors.New("client assertion: session has no signing key ID")
+	}
+	issuer := s.AuthorizationContext.AuthorizationServer.Issuer
+	assertion, _, err := signClientAssertion(key, s.ClientID, issuer, s.ClientSigningKeyID, now)
+	return assertion, err
+}
+
 func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID string, now time.Time) (assertion, kid string, err error) {
 	if err := ValidateConfidentialClientID(clientID); err != nil {
 		return "", "", fmt.Errorf("client assertion: invalid client ID: %w", err)
@@ -56,7 +66,7 @@ func signClientAssertion(key *ecdsa.PrivateKey, clientID, issuer, expectedKeyID 
 		return "", "", fmt.Errorf("client assertion: %w", err)
 	}
 	if expectedKeyID != "" && jwk.Kid != expectedKeyID {
-		return "", "", errors.New("client assertion: signing key does not match the transaction")
+		return "", "", errors.New("client assertion: signing key does not match the bound key ID")
 	}
 	jti, err := randomOAuthValue()
 	if err != nil {

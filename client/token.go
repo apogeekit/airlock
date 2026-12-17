@@ -21,6 +21,7 @@ func buildTokenRequestFactory(
 ) RequestFactory {
 	return func(ctx context.Context) (*http.Request, error) {
 		form := url.Values{
+			"client_id":     {transaction.ClientID},
 			"grant_type":    {"authorization_code"},
 			"code":          {code},
 			"redirect_uri":  {transaction.RedirectURI},
@@ -49,9 +50,6 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 	if transaction.RedirectURI == "" || transaction.PKCE.Verifier == "" || transaction.AuthorizationContext.Identity.DID == "" {
 		return nil, errors.New("exchange authorization code: incomplete authorization transaction")
 	}
-	if _, err := model.ParseOAuthHTTPSURL(transaction.AuthorizationContext.AuthorizationServer.TokenEndpoint); err != nil {
-		return nil, errors.New("exchange authorization code: invalid token endpoint")
-	}
 
 	ctx, cancel := context.WithDeadline(ctx, transaction.ExpiresAt)
 	defer cancel()
@@ -60,20 +58,24 @@ func (c *atProtoOAuthClient) exchangeAuthorizationCode(
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("exchange authorization code: unexpected HTTP status %d", resp.StatusCode)
-	}
-	data, err := readJSONResponseBody(resp, maxTokenResponseSize)
+	tokens, err := readTokenResponse(resp)
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
-	}
-	tokens, err := model.ParseTokenResponse(data)
-	if err != nil {
-		return nil, err
 	}
 	if err := tokens.ValidateSubject(transaction.AuthorizationContext.Identity.DID); err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 	return tokens, nil
+}
+
+func readTokenResponse(resp *http.Response) (*model.TokenResponse, error) {
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("unexpected HTTP status %d", resp.StatusCode)
+	}
+	data, err := readJSONResponseBody(resp, maxTokenResponseSize)
+	if err != nil {
+		return nil, err
+	}
+	return model.ParseTokenResponse(data)
 }

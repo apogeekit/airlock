@@ -26,6 +26,7 @@ func buildPARRequestFactory(
 ) RequestFactory {
 	return func(ctx context.Context) (*http.Request, error) {
 		form := url.Values{
+			"client_id":             {transaction.ClientID},
 			"redirect_uri":          {transaction.RedirectURI},
 			"scope":                 {transaction.Scope},
 			"state":                 {transaction.State},

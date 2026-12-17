@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -19,19 +20,25 @@ const (
 	jwtBearerAssertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 )
 
+type clientAssertionSigner interface {
+	SignClientAssertion(*ecdsa.PrivateKey, time.Time) (string, error)
+}
+
 // newOAuthFormRequest adds private_key_jwt authentication to one attempt's form.
 func newOAuthFormRequest(
 	ctx context.Context,
 	endpoint string,
 	form url.Values,
-	transaction *model.AuthorizationTransaction,
+	signer clientAssertionSigner,
 	signingKey *ecdsa.PrivateKey,
 ) (*http.Request, error) {
-	assertion, err := transaction.SignClientAssertion(signingKey, time.Now())
+	if _, err := model.ParseOAuthHTTPSURL(endpoint); err != nil {
+		return nil, errors.New("invalid OAuth endpoint")
+	}
+	assertion, err := signer.SignClientAssertion(signingKey, time.Now())
 	if err != nil {
 		return nil, err
 	}
-	form.Set("client_id", transaction.ClientID)
 	form.Set("client_assertion_type", jwtBearerAssertionType)
 	form.Set("client_assertion", assertion)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))

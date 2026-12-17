@@ -60,6 +60,31 @@ func TestSignClientAssertionWireFormat(t *testing.T) {
 	}
 }
 
+func TestSessionSignClientAssertion(t *testing.T) {
+	key, err := getSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, tokens := sessionInputs(t)
+	tx.ClientSigningKeyID = ""
+	now := time.Now()
+	if _, err := tx.SignClientAssertion(key, now); err != nil {
+		t.Fatal(err)
+	}
+	session, err := NewSession(tx, tokens, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertion, err := session.SignClientAssertion(key, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _ := verifyES256JWT(t, assertion, &key.PublicKey)
+	if tx.ClientSigningKeyID == "" || header["kid"] != tx.ClientSigningKeyID {
+		t.Error("session assertion did not use the original client key ID")
+	}
+}
+
 func TestSignClientAssertionInvalidInput(t *testing.T) {
 	key, err := getSigningKey()
 	if err != nil {
