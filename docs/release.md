@@ -20,13 +20,17 @@ and check that the link in [SECURITY.md](../SECURITY.md) opens for a reporter.
 ## Publication checks
 
 - Review the [migration guide](migration.md) against the exported API.
-- Run [all local checks](../CONTRIBUTING.md) and confirm both CI jobs pass
-  on the intended release commit.
 - Record a [hosted browser sign-in](interop.md) using a designated test
   account, including refresh and logout. Keep provider limitations visible.
-- Update the README installation instructions and date the changelog for
-  the intended release. Verify the final commit and its review report.
+- Prepare a release commit with a dated changelog and update the
+  [README](../README.md#installation) in that commit to use
+  `go get github.com/apogeekit/airlock@v0.1.0`. Keep the working commit
+  pin on `main` until the tag is available.
+- Run [all local checks](../CONTRIBUTING.md) on the release commit, confirm
+  both CI jobs pass and check the final review report.
 - Once approved for publication, tag that reviewed commit `v0.1.0` and
   publish the GitHub release with the tested scope and known limitations.
-- Verify `go get github.com/apogeekit/airlock@v0.1.0` from a fresh Go module
-  with no local replacement. See [publishing a Go module](https://go.dev/doc/modules/publishing).
+- After publication, verify `go get github.com/apogeekit/airlock@v0.1.0` from
+  a fresh Go module with no local replacement. Then merge the release
+  commit into `main` so its README points to the verified version.
+  See [publishing a Go module](https://go.dev/doc/modules/publishing).

@@ -23,12 +23,10 @@ summarizes the release candidate.
 ## Installation
 
 Use Go 1.26 or later. The library and web example use the Go standard library.
-To evaluate this checkout from another Go module before publication, replace
-the sample path with the absolute path to Airlock.
+Install the pre-release API from your application's Go module.
 
 ```sh
-go mod edit -replace=github.com/apogeekit/airlock=/path/to/airlock
-go get github.com/apogeekit/airlock@v0.0.0
+go get github.com/apogeekit/airlock@1602aa1
 ```
 
 To run the example from this checkout, skip the module setup and follow
@@ -62,8 +60,9 @@ func newOAuth(mux *http.ServeMux, signingKey *ecdsa.PrivateKey) (*airlock.Client
 }
 ```
 
-In your login handler, create a random browser ID or use your existing
-anonymous browser session ID. Keep it available through the redirect.
+Use an existing anonymous browser session ID or create a random one when
+serving the login form. Reuse it across tabs until sign-in succeeds.
+Airlock assigns each attempt a separate OAuth state.
 
 ```go
 redirect, err := oauth.StartAuthorization(r.Context(), handle, browserID)

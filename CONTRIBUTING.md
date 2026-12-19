@@ -19,6 +19,20 @@ or another external test package. Update the [web example](examples/web/),
 the [migration guide](docs/migration.md) and executable examples where relevant.
 Keep protocol helpers under `internal`.
 
+## Trying local changes in another module
+
+If the application doesn't already depend on Airlock, follow the
+[installation instructions](README.md#installation) first. From the
+application's module directory, point Go at the absolute path to your
+Airlock checkout.
+
+```sh
+go mod edit -replace=github.com/apogeekit/airlock=/path/to/airlock
+```
+
+Before committing the application, restore its pinned dependency with
+`go mod edit -dropreplace=github.com/apogeekit/airlock`.
+
 ## Database and provider checks
 
 The PostgreSQL integration test lives in a separate module. Only that
