@@ -7,10 +7,11 @@ a local user. A handle is a mutable display value. Require the intended local
 user to be authenticated before linking an additional identity. Keep the app's
 permissions, session lifetime and account-linking rules under app control.
 
-Keep one unpredictable pending browser ID through the authorization redirect.
-Bind it to the initiating browser, pass the raw callback query unchanged and
-rotate the application session after login. Clear pending state on failure.
-A callback error cannot serve as proof of identity.
+Keep one unpredictable browser ID across pending sign-ins in the same
+browser. Pass the raw callback query unchanged. Airlock uses OAuth state
+to distinguish attempts. A failed callback must leave the shared browser
+binding available to other tabs. Rotate the application session on success
+and clear the pending binding on successful sign-in or logout.
 
 An existing session middleware can store `login.SessionID` on the server.
 The example uses a dedicated `__Host-` cookie with `Secure`, `HttpOnly`,

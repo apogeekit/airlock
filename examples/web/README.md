@@ -53,13 +53,22 @@ continues to advertise the same key.
 
 ## Session behavior
 
-The browser keeps opaque IDs in secure, HTTP-only cookies. Pending logins
-expire after ten minutes. Airlock saves each authenticated session under a
-fresh ID and keeps its tokens and DPoP keys in memory. The callback puts
-that ID in the session cookie and redirects to the home page. Open the
-account link to make the authenticated XRPC request. Use a single app
-process while trying the example. A restart clears pending logins and sessions.
-Closing the browser can discard its session cookie while the server still holds
-the session in memory. Signing out removes the app's server-side session.
+The browser keeps opaque IDs in secure, HTTP-only cookies. Tabs share a
+pending browser ID. If its ten-minute cookie expires while the form is
+open, reload the home page before signing in. Each sign-in renews the
+cookie and starts a separate ten-minute deadline for that attempt.
+
+A failed callback leaves other attempts usable. The example supports one
+signed-in account per browser. A successful callback clears the pending
+cookie and sets a fresh authenticated session cookie.
+
+Airlock keeps tokens and DPoP keys in memory. Open the account link to
+make an authenticated XRPC request. The example checks that the returned
+DID matches the signed-in account before displaying the current handle.
+
+Use a single app process while trying the example. A restart clears pending
+logins and sessions. Closing the browser can discard its session cookie while
+the server still holds the session in memory. Signing out removes the app's
+server-side session.
 
 Run the handler tests from the repository root with `go test ./examples/web`.

@@ -17,6 +17,7 @@ type fakeOAuth struct {
 	handle, pendingID, callbackID, rawQuery string
 	queryID, nsid, deletedID                string
 	callbackErr, queryErr, getErr           error
+	queryResult                             json.RawMessage
 }
 
 const authenticatedID = "fresh-authenticated-session"
@@ -43,7 +44,7 @@ func (f *fakeOAuth) GetSession(_ context.Context, id string) (*airlock.Account, 
 
 func (f *fakeOAuth) Query(_ context.Context, id, nsid string, _ url.Values) (json.RawMessage, error) {
 	f.queryID, f.nsid = id, nsid
-	return json.RawMessage(`{"did":"did:plc:example","handle":"<alice>","accessJwt":"secret"}`), f.queryErr
+	return f.queryResult, f.queryErr
 }
 
 func (f *fakeOAuth) DeleteSession(_ context.Context, id string) error {
@@ -81,7 +82,7 @@ func responseCookie(t *testing.T, w *httptest.ResponseRecorder, name string) *ht
 }
 
 func TestSignInAccountAndLogout(t *testing.T) {
-	fake := &fakeOAuth{}
+	fake := &fakeOAuth{queryResult: json.RawMessage(`{"did":"did:web:alice.example.com","handle":"<alice>","accessJwt":"secret"}`)}
 	metadata := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"client_id":"https://app.example/oauth/client-metadata.json","scope":"atproto"}`))
@@ -97,11 +98,12 @@ func TestSignInAccountAndLogout(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), csrf.Value) {
 		t.Fatal("home page missing sign-in form")
 	}
-	w = testRequest(t, handler, "POST", "/login", url.Values{"handle": {"alice.bsky.social"}, "csrf": {csrf.Value}}, csrf)
+	browser := responseCookie(t, w, pendingCookie)
+	w = testRequest(t, handler, "POST", "/login", url.Values{"handle": {"alice.bsky.social"}, "csrf": {csrf.Value}}, csrf, browser)
 	pending := responseCookie(t, w, pendingCookie)
 	if w.Code != http.StatusSeeOther || fake.handle != "alice.bsky.social" ||
 		w.Header().Get("Location") != "https://authorization.example/authorize" ||
-		pending.Value == "" || pending.Value != fake.pendingID {
+		pending.Value == "" || pending.Value != browser.Value || pending.Value != fake.pendingID {
 		t.Fatal("login did not establish a pending browser session")
 	}
 	raw := "state=s&code=c%2B&iss=https%3A%2F%2Fauthorization.example"
@@ -129,6 +131,95 @@ func TestSignInAccountAndLogout(t *testing.T) {
 	}
 }
 
+func TestLoginTabsShareBrowserBinding(t *testing.T) {
+	fake := &fakeOAuth{}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	home := testRequest(t, handler, "GET", "/", nil)
+	csrf := responseCookie(t, home, csrfCookie)
+	browser := responseCookie(t, home, pendingCookie)
+	if browser.Value == "" || browser.Value == csrf.Value {
+		t.Fatal("the login form needs an independent browser binding")
+	}
+	secondTab := testRequest(t, handler, "GET", "/", nil, csrf, browser)
+	for _, cookie := range secondTab.Result().Cookies() {
+		if cookie.Name == pendingCookie && cookie.Value != browser.Value {
+			t.Fatal("opening another login form replaced the browser binding")
+		}
+	}
+
+	// Both tabs can submit before either redirect response reaches the browser.
+	for _, handle := range []string{"alice.example.com", "bob.example.com"} {
+		w := testRequest(t, handler, "POST", "/login", url.Values{
+			"handle": {handle}, "csrf": {csrf.Value},
+		}, csrf, browser)
+		pending := responseCookie(t, w, pendingCookie)
+		if w.Code != http.StatusSeeOther || fake.handle != handle || fake.pendingID != browser.Value ||
+			pending.Value != browser.Value || pending.MaxAge != 600 {
+			t.Fatal("login changed the browser binding or failed to renew its lifetime")
+		}
+	}
+
+	const issuer = "&iss=https%3A%2F%2Fauthorization.example"
+	fake.callbackErr = &airlock.AuthorizationError{Code: "access_denied"}
+	denied := testRequest(t, handler, "GET", "/oauth/callback?state=a&error=access_denied"+issuer, nil, browser)
+	if denied.Code != http.StatusBadRequest || fake.callbackID != browser.Value {
+		t.Fatal("first callback did not use the shared browser binding")
+	}
+	for _, cookie := range denied.Result().Cookies() {
+		if cookie.Name == pendingCookie || cookie.Name == sessionCookie {
+			t.Fatal("denial affected another pending login or issued a session")
+		}
+	}
+
+	fake.callbackErr = nil
+	const raw = "state=b&code=ok" + issuer
+	success := testRequest(t, handler, "GET", "/oauth/callback?"+raw, nil, browser)
+	if success.Code != http.StatusSeeOther || fake.callbackID != browser.Value || fake.rawQuery != raw ||
+		responseCookie(t, success, sessionCookie).Value != authenticatedID ||
+		responseCookie(t, success, pendingCookie).MaxAge >= 0 {
+		t.Fatal("second tab could not finish sign-in after the first tab was denied")
+	}
+}
+
+func TestExpiredLoginFormRequiresNewBrowserBinding(t *testing.T) {
+	fake := &fakeOAuth{}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	home := testRequest(t, handler, "GET", "/", nil)
+	csrf := responseCookie(t, home, csrfCookie)
+	// Both tabs still have the CSRF token after the pending cookie expires.
+	for _, handle := range []string{"alice.example.com", "bob.example.com"} {
+		w := testRequest(t, handler, "POST", "/login", url.Values{
+			"handle": {handle}, "csrf": {csrf.Value},
+		}, csrf)
+		if w.Code != http.StatusForbidden || fake.handle != "" || len(w.Result().Cookies()) != 0 {
+			t.Fatal("an expired form must not start a login or create a competing browser binding")
+		}
+	}
+}
+
+func TestMeRejectsDifferentAccount(t *testing.T) {
+	fake := &fakeOAuth{queryResult: json.RawMessage(`{"did":"did:plc:example","handle":"other.example.com","accessJwt":"secret"}`)}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	w := testRequest(t, handler, "GET", "/me", nil, &http.Cookie{Name: sessionCookie, Value: authenticatedID})
+	if w.Code != http.StatusBadGateway || fake.queryID != authenticatedID || fake.deletedID != "" {
+		t.Fatal("mismatched PDS response should fail without discarding the verified session")
+	}
+	for _, private := range []string{"did:plc:example", "other.example.com", "secret", "did:web:alice.example.com"} {
+		if strings.Contains(w.Body.String(), private) {
+			t.Fatal("mismatch response disclosed account data")
+		}
+	}
+}
+
+func TestMeSessionLookupFailure(t *testing.T) {
+	fake := &fakeOAuth{getErr: &airlock.StorageError{Cause: errors.New("private database error")}}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	w := testRequest(t, handler, "GET", "/me", nil, &http.Cookie{Name: sessionCookie, Value: authenticatedID})
+	if w.Code != http.StatusServiceUnavailable || fake.queryID != "" || fake.deletedID != "" || strings.Contains(w.Body.String(), "private") {
+		t.Fatal("failed session lookup should stop before contacting the PDS and preserve the session")
+	}
+}
+
 func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 	fake := &fakeOAuth{callbackErr: errors.New("secret callback"), queryErr: airlock.ErrReauthenticationRequired}
 	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
@@ -142,10 +233,20 @@ func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "secret") || w.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("failed callback exposed details or created a session")
 	}
-	w = testRequest(t, handler, "GET", "/me", nil, &http.Cookie{Name: sessionCookie, Value: "expired"})
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" ||
-		responseCookie(t, w, sessionCookie).MaxAge >= 0 || fake.deletedID != "expired" {
-		t.Fatal("reauthentication did not clear the expired session")
+	// Reauthentication can be required by either GetSession or Query.
+	for _, tc := range []struct{ id, wantQueryID string }{
+		{"expired", ""},
+		{authenticatedID, authenticatedID},
+	} {
+		fake.queryID = ""
+		w = testRequest(t, handler, "GET", "/me", nil, &http.Cookie{Name: sessionCookie, Value: tc.id})
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" ||
+			responseCookie(t, w, sessionCookie).MaxAge >= 0 || fake.deletedID != tc.id {
+			t.Fatal("reauthentication did not clear the expired session")
+		}
+		if fake.queryID != tc.wantQueryID {
+			t.Fatal("only a verified session should reach the PDS")
+		}
 	}
 }
 
@@ -169,13 +270,12 @@ func TestCallbackStorageFailure(t *testing.T) {
 	fake := &fakeOAuth{callbackErr: &airlock.StorageError{Cause: errors.New("secret storage details")}}
 	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
 	w := testRequest(t, handler, "GET", "/oauth/callback?code=secret", nil, &http.Cookie{Name: pendingCookie, Value: "pending"})
-	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "secret") ||
-		responseCookie(t, w, pendingCookie).MaxAge >= 0 {
-		t.Fatal("callback did not clear the pending cookie and report a generic persistence failure")
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "secret") {
+		t.Fatal("callback did not report a generic persistence failure")
 	}
 	for _, cookie := range w.Result().Cookies() {
-		if cookie.Name == sessionCookie {
-			t.Fatal("callback issued an authenticated cookie after a persistence failure")
+		if cookie.Name == sessionCookie || cookie.Name == pendingCookie {
+			t.Fatal("callback changed a login cookie after a persistence failure")
 		}
 	}
 }

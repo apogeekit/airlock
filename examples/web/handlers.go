@@ -19,6 +19,7 @@ const (
 	csrfCookie    = "__Host-airlock-csrf"
 	pendingCookie = "__Host-airlock-pending"
 	sessionCookie = "__Host-airlock-session"
+	pendingMaxAge = int(10 * time.Minute / time.Second)
 )
 
 type oauthClient interface {
@@ -98,20 +99,31 @@ func setCookie(w http.ResponseWriter, name, value string, age int) {
 	})
 }
 
+// currentAccount returns a nil account for a signed-out browser. A false
+// second result means the handler has already sent an error response.
+func (a *webApp) currentAccount(w http.ResponseWriter, r *http.Request, id string) (*airlock.Account, bool) {
+	if id == "" {
+		return nil, true
+	}
+	account, err := a.oauth.GetSession(r.Context(), id)
+	if needsLogin(err) {
+		return nil, a.clearSession(w, r, id)
+	}
+	if err != nil {
+		http.Error(w, "Session unavailable. Try again later.", http.StatusServiceUnavailable)
+		return nil, false
+	}
+	return account, true
+}
+
 func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
-	var account *airlock.Account
-	if id := cookieValue(r, sessionCookie); id != "" {
-		var err error
-		account, err = a.oauth.GetSession(r.Context(), id)
-		if needsLogin(err) {
-			if !a.clearSession(w, r, id) {
-				return
-			}
-			account = nil
-		} else if err != nil {
-			http.Error(w, "Session unavailable. Try again later.", http.StatusServiceUnavailable)
-			return
-		}
+	account, ok := a.currentAccount(w, r, cookieValue(r, sessionCookie))
+	if !ok {
+		return
+	}
+	// Bind the browser before tabs can submit overlapping login requests.
+	if account == nil && cookieValue(r, pendingCookie) == "" {
+		setCookie(w, pendingCookie, rand.Text(), pendingMaxAge)
 	}
 	token := cookieValue(r, csrfCookie)
 	if token == "" {
@@ -152,13 +164,19 @@ func (a *webApp) login(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Enter a valid handle.", http.StatusBadRequest)
 		return
 	}
-	id := rand.Text()
+	id := cookieValue(r, pendingCookie)
+	if id == "" {
+		// Only the login page establishes the binding, so stale tabs cannot race to replace it.
+		http.Error(w, "Sign-in form expired. Open the home page and try again.", http.StatusForbidden)
+		return
+	}
 	redirect, err := a.oauth.StartAuthorization(r.Context(), handle, id)
 	if err != nil {
 		http.Error(w, "Could not start sign-in. Check the handle and try again.", http.StatusBadRequest)
 		return
 	}
-	setCookie(w, pendingCookie, id, int((10 * time.Minute).Seconds()))
+	// Renew the binding for the newest attempt. Each OAuth state expires independently.
+	setCookie(w, pendingCookie, id, pendingMaxAge)
 	http.Redirect(w, r, redirect, http.StatusSeeOther)
 }
 
@@ -172,7 +190,7 @@ func (a *webApp) callback(w http.ResponseWriter, r *http.Request) {
 		BrowserID: id,
 		RawQuery:  r.URL.RawQuery,
 	})
-	setCookie(w, pendingCookie, "", -1)
+	// A failed callback must leave other tabs' pending logins usable.
 	var storageErr *airlock.StorageError
 	if errors.As(err, &storageErr) {
 		http.Error(w, "Could not save your session. Start again from the home page.", http.StatusServiceUnavailable)
@@ -182,6 +200,7 @@ func (a *webApp) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Could not complete sign-in. Start again from the home page.", http.StatusBadRequest)
 		return
 	}
+	setCookie(w, pendingCookie, "", -1)
 	setCookie(w, sessionCookie, login.SessionID, 0)
 	setCookie(w, csrfCookie, rand.Text(), 0)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -189,7 +208,11 @@ func (a *webApp) callback(w http.ResponseWriter, r *http.Request) {
 
 func (a *webApp) me(w http.ResponseWriter, r *http.Request) {
 	id := cookieValue(r, sessionCookie)
-	if id == "" {
+	verified, ok := a.currentAccount(w, r, id)
+	if !ok {
+		return
+	}
+	if verified == nil {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
@@ -210,6 +233,10 @@ func (a *webApp) me(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.Unmarshal(result, &account); err != nil || account.DID == "" || account.Handle == "" {
 		http.Error(w, "The account response was incomplete.", http.StatusBadGateway)
+		return
+	}
+	if account.DID != verified.DID {
+		http.Error(w, "The account response did not match your session.", http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
