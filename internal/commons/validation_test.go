@@ -95,28 +95,19 @@ func TestHandleTLD(t *testing.T) {
 }
 
 func TestIsAllowedHandleTLD(t *testing.T) {
-	for _, tt := range []struct {
-		name      string
-		env       string
-		allowTest bool
-	}{
-		{"default environment", "", false},
-		{"production", "production", false},
-		{"development", "development", true},
-		{"test", "test", true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("APP_ENV", tt.env)
+	for _, env := range []string{"", "production", "development", "test"} {
+		t.Run("APP_ENV="+env, func(t *testing.T) {
+			t.Setenv("APP_ENV", env)
 			if !IsAllowedHandleTLD("com") {
 				t.Error("IsAllowedHandleTLD(\"com\") = false, want true")
 			}
 			for _, tld := range []string{"alt", "arpa", "example", "internal", "invalid", "local", "localhost", "onion"} {
-				if IsAllowedHandleTLD(tld) {
-					t.Errorf("IsAllowedHandleTLD(%q) = true, want false", tld)
+				if IsAllowedHandleTLD(tld) || IsAllowedHandleTLDWithPolicy(tld, true) {
+					t.Errorf("reserved TLD %q was admitted", tld)
 				}
 			}
-			if got := IsAllowedHandleTLD("test"); got != tt.allowTest {
-				t.Errorf("IsAllowedHandleTLD(\"test\") = %t, want %t", got, tt.allowTest)
+			if IsAllowedHandleTLD("test") || !IsAllowedHandleTLDWithPolicy("test", true) {
+				t.Error("the test TLD requires explicit opt-in")
 			}
 		})
 	}

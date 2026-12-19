@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"sync"
 	"time"
 )
@@ -35,9 +34,8 @@ type Client struct {
 	dial      func(context.Context, string, string) (net.Conn, error)
 }
 
-// NewHttpClient disables redirects and requires HTTPS by default.
-// APP_ENV=development and APP_ENV=test allow HTTP.
-// A nil transport uses a clone of http.DefaultTransport with proxies disabled
+// NewHttpClient disables redirects and requires HTTPS.
+// A nil transport uses an independent transport with proxies disabled
 // and connections restricted to validated public IPs. A non-nil transport is a
 // trusted override and is responsible for its own destination validation.
 // A Client must not be copied after first use.
@@ -61,10 +59,15 @@ func (c *Client) initTransport() {
 			dialer := &net.Dialer{Timeout: defaultTimeout, KeepAlive: defaultKeepAlive}
 			c.dial = dialer.DialContext
 		}
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = nil // A proxy could resolve the origin independently.
-		transport.DialContext = c.dialContext
-		c.transport = transport
+		// Proxies and custom TLS dialers would bypass validated dialing.
+		c.transport = &http.Transport{
+			DialContext:           c.dialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		}
 	})
 }
 
@@ -151,10 +154,6 @@ func (c *Client) ResolveAllowedIPs(ctx context.Context, hostname string) ([]neti
 }
 
 func requireHTTPS(req *http.Request) error {
-	switch os.Getenv("APP_ENV") {
-	case "development", "test":
-		return nil
-	}
 	if req != nil && req.URL != nil && req.URL.Scheme != "https" {
 		slog.WarnContext(req.Context(), "Rejected non-HTTPS request", "scheme", req.URL.Scheme, "host", req.URL.Hostname())
 		return ErrHTTPSRequired

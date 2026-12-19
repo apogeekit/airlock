@@ -139,6 +139,9 @@ func TestBuildDIDDocumentURLReservedTLDs(t *testing.T) {
 			if got != "" || err == nil || !strings.Contains(err.Error(), "reserved TLD") {
 				t.Errorf("BuildDIDDocumentURL(%q) = %q, %v, want empty URL and reserved TLD error", did, got, err)
 			}
+			if _, err := BuildDIDDocumentURLWithPolicy(did, true); err == nil {
+				t.Errorf("development policy admitted reserved TLD %q", tld)
+			}
 		})
 	}
 }
@@ -146,29 +149,14 @@ func TestBuildDIDDocumentURLReservedTLDs(t *testing.T) {
 func TestBuildDIDDocumentURLTestTLD(t *testing.T) {
 	const did = "did:web:Example.TEST"
 	const endpoint = "https://Example.TEST/.well-known/did.json"
-	tests := []struct {
-		name string
-		env  string
-		want string
-	}{
-		{name: "default environment", env: ""},
-		{name: "production", env: "production"},
-		{name: "development", env: "development", want: endpoint},
-		{name: "test", env: "test", want: endpoint},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("APP_ENV", tt.env)
-			got, err := BuildDIDDocumentURL(did)
-			if tt.want == "" {
-				if err == nil || !strings.Contains(err.Error(), "reserved TLD") {
-					t.Errorf("BuildDIDDocumentURL(%q) error = %v, want reserved TLD error", did, err)
-				}
-			} else if err != nil {
-				t.Errorf("BuildDIDDocumentURL(%q) returned an unexpected error: %v", did, err)
+	for _, env := range []string{"", "production", "development", "test"} {
+		t.Run("APP_ENV="+env, func(t *testing.T) {
+			t.Setenv("APP_ENV", env)
+			if got, err := BuildDIDDocumentURL(did); got != "" || err == nil || !strings.Contains(err.Error(), "reserved TLD") {
+				t.Errorf("default DID resolution = %q, %v, want reserved TLD error", got, err)
 			}
-			if got != tt.want {
-				t.Errorf("BuildDIDDocumentURL(%q) URL = %q, want %q", did, got, tt.want)
+			if got, err := BuildDIDDocumentURLWithPolicy(did, true); got != endpoint || err != nil {
+				t.Errorf("opt-in DID resolution = %q, %v, want %q", got, err, endpoint)
 			}
 		})
 	}

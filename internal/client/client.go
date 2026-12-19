@@ -17,8 +17,9 @@ import (
 
 // Client implements the internal protocol operations.
 type Client struct {
-	httpClient *httpclient.Client
-	resolver   TXTResolver
+	httpClient       *httpclient.Client
+	resolver         TXTResolver
+	allowTestHandles bool
 
 	metadata         *model.ClientMetadata
 	signingKey       *ecdsa.PrivateKey
@@ -33,7 +34,13 @@ type ClientOption func(*Client) error
 
 func nilStore(store any) bool {
 	value := reflect.ValueOf(store)
-	return store == nil || (value.Kind() == reflect.Pointer && value.IsNil())
+	switch value.Kind() {
+	case reflect.Invalid:
+		return true
+	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
+		return value.IsNil()
+	}
+	return false
 }
 
 // WithAuthorization enables StartAuthorization and CompleteAuthorization with
@@ -86,6 +93,14 @@ func WithSessionStore(store storage.SessionStore) ClientOption {
 			return errors.New("session store is already configured")
 		}
 		c.sessionStore = store
+		return nil
+	}
+}
+
+// WithTestHandles permits .test handles and did:web names on this client only.
+func WithTestHandles() ClientOption {
+	return func(c *Client) error {
+		c.allowTestHandles = true
 		return nil
 	}
 }

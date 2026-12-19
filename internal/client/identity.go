@@ -33,7 +33,7 @@ func (c *Client) ResolveIdentity(ctx context.Context, handle string) (*model.Ide
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	normalized, err := parseHandleForResolution(handle)
+	normalized, err := c.parseHandleForResolution(handle)
 	if err != nil {
 		return nil, fmt.Errorf("resolve identity %q: %w", handle, err)
 	}
@@ -63,7 +63,7 @@ func (c *Client) ResolveDID(ctx context.Context, did string) (*model.DIDDocument
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	endpoint, err := commons.BuildDIDDocumentURL(did)
+	endpoint, err := commons.BuildDIDDocumentURLWithPolicy(did, c.allowTestHandles)
 	if err != nil {
 		return nil, fmt.Errorf("resolve DID %q: %w", did, err)
 	}
@@ -108,7 +108,7 @@ func (c *Client) ResolveHandle(ctx context.Context, handle string) (string, erro
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	normalized, err := parseHandleForResolution(handle)
+	normalized, err := c.parseHandleForResolution(handle)
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q: %w", handle, err)
 	}
@@ -148,7 +148,7 @@ func (c *Client) resolveHandle(ctx context.Context, handle model.Handle) (string
 }
 
 func (c *Client) resolveHandleDNS(ctx context.Context, handle string) (string, error) {
-	normalized, err := parseHandleForResolution(handle)
+	normalized, err := c.parseHandleForResolution(handle)
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q via DNS: %w", handle, err)
 	}
@@ -194,7 +194,7 @@ func (c *Client) lookupHandleDNS(ctx context.Context, handle model.Handle) (stri
 }
 
 func (c *Client) resolveHandleHTTPS(ctx context.Context, handle string) (string, error) {
-	normalized, err := parseHandleForResolution(handle)
+	normalized, err := c.parseHandleForResolution(handle)
 	if err != nil {
 		return "", fmt.Errorf("resolve handle %q via HTTPS: %w", handle, err)
 	}
@@ -255,12 +255,12 @@ func validateResolvedDID(did string) error {
 	return err
 }
 
-func parseHandleForResolution(raw string) (model.Handle, error) {
+func (c *Client) parseHandleForResolution(raw string) (model.Handle, error) {
 	handle, err := model.NewHandle(raw)
 	if err != nil {
 		return model.Handle{}, fmt.Errorf("invalid handle: %w", err)
 	}
-	if tld := handle.TLD(); !commons.IsAllowedHandleTLD(tld) {
+	if tld := handle.TLD(); !commons.IsAllowedHandleTLDWithPolicy(tld, c.allowTestHandles) {
 		return model.Handle{}, fmt.Errorf("reserved TLD %q", tld)
 	}
 	return handle, nil

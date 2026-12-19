@@ -2,7 +2,6 @@ package commons
 
 import (
 	"errors"
-	"os"
 	"slices"
 	"strings"
 	"unicode"
@@ -105,12 +104,16 @@ func HandleTLD(handle string) string {
 // IsAllowedHandleTLD checks the lowercase final label of a validated handle.
 // https://atproto.com/specs/handle#additional-non-syntax-restrictions
 func IsAllowedHandleTLD(tld string) bool {
+	return IsAllowedHandleTLDWithPolicy(tld, false)
+}
+
+// IsAllowedHandleTLDWithPolicy optionally admits the test TLD for development.
+func IsAllowedHandleTLDWithPolicy(tld string, allowTestHandles bool) bool {
 	switch tld {
 	case "alt", "arpa", "example", "internal", "invalid", "local", "localhost", "onion":
 		return false
 	case "test":
-		env := os.Getenv("APP_ENV")
-		return env == "development" || env == "test"
+		return allowTestHandles
 	default:
 		return true
 	}

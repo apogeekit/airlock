@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -195,7 +194,7 @@ func TestNewRejectsRedirects(t *testing.T) {
 }
 
 func TestRejectsNonHTTPSRequests(t *testing.T) {
-	for _, env := range []string{"", "production", "staging", "unknown"} {
+	for _, env := range []string{"", "production", "development", "test"} {
 		t.Run(fmt.Sprintf("APP_ENV=%q", env), func(t *testing.T) {
 			t.Setenv("APP_ENV", env)
 			for _, endpoint := range []string{"http://127.0.0.1", "ftp://example.com", "//example.com/path"} {
@@ -217,10 +216,6 @@ func TestRejectsNonHTTPSRequests(t *testing.T) {
 }
 
 func TestRejectsNonHTTPSRedirect(t *testing.T) {
-	t.Setenv("APP_ENV", "")
-	if err := os.Unsetenv("APP_ENV"); err != nil {
-		t.Fatal(err)
-	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://example.com/target", http.StatusFound)
 	}))
@@ -236,60 +231,7 @@ func TestRejectsNonHTTPSRedirect(t *testing.T) {
 	}
 }
 
-func TestAllowsHTTPInDevelopmentAndTest(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	for _, env := range []string{"development", "test"} {
-		t.Run(env, func(t *testing.T) {
-			t.Setenv("APP_ENV", env)
-			for name, client := range map[string]*Client{
-				"constructor": NewHttpClient(server.Client().Transport),
-				"literal":     {transport: server.Client().Transport},
-			} {
-				t.Run(name, func(t *testing.T) {
-					req, err := http.NewRequest(http.MethodGet, server.URL, nil)
-					if err != nil {
-						t.Fatal(err)
-					}
-					resp, err := client.Do(req)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer resp.Body.Close()
-					if resp.StatusCode != http.StatusOK {
-						t.Fatalf("got HTTP %d, want 200", resp.StatusCode)
-					}
-				})
-			}
-		})
-	}
-}
-
-func TestHTTPRedirectRejectedInDevelopment(t *testing.T) {
-	t.Setenv("APP_ENV", "development")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/target" {
-			t.Error("client followed redirect")
-			return
-		}
-		http.Redirect(w, r, "/target", http.StatusFound)
-	}))
-	defer server.Close()
-
-	req, err := http.NewRequest(http.MethodGet, server.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewHttpClient(server.Client().Transport).Do(req); !errors.Is(err, ErrRedirect) {
-		t.Fatalf("got %v, want ErrRedirect", err)
-	}
-}
-
 func TestNewAllowsSuccess(t *testing.T) {
-	t.Setenv("APP_ENV", "production")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -309,17 +251,48 @@ func TestNewAllowsSuccess(t *testing.T) {
 	}
 }
 
+type rejectedTransport struct {
+	t *testing.T
+}
+
+func (r rejectedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	r.t.Error("global default transport handled a request")
+	return nil, errors.New("unexpected global transport")
+}
+
 func TestDefaultTransportPolicy(t *testing.T) {
-	c := NewHttpClient(nil)
-	transport := c.transport.(*http.Transport)
-	defer transport.CloseIdleConnections()
-	if transport == http.DefaultTransport || transport.Proxy != nil || transport.DialContext == nil {
-		t.Fatal("default transport must be cloned, disable proxies, and install a dial hook")
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	for name, replacement := range map[string]http.RoundTripper{
+		"custom RoundTripper": rejectedTransport{t: t},
+		"custom TLS dialer": &http.Transport{
+			DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
+				t.Error("global default transport dialed TLS")
+				return nil, errors.New("unexpected global TLS dialer")
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			http.DefaultTransport = replacement
+			for _, c := range []*Client{NewHttpClient(nil), {}} {
+				req, err := http.NewRequest(http.MethodGet, "https://127.0.0.1/", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := c.Do(req); err == nil || !strings.Contains(err.Error(), "disallowed IP address") {
+					t.Fatalf("expected IP rejection, got %v", err)
+				}
+				transport := c.transport.(*http.Transport)
+				if transport == replacement || transport.Proxy != nil || transport.DialContext == nil ||
+					transport.DialTLS != nil || transport.DialTLSContext != nil {
+					t.Fatal("restricted transport inherited global transport settings")
+				}
+			}
+		})
 	}
 }
 
 func TestRequestsRejectDisallowedDestinations(t *testing.T) {
-	t.Setenv("APP_ENV", "test")
 	for _, zeroValue := range []bool{false, true} {
 		for _, addresses := range [][]netip.Addr{
 			{netip.MustParseAddr("127.0.0.1")},
@@ -336,7 +309,7 @@ func TestRequestsRejectDisallowedDestinations(t *testing.T) {
 				t.Error("dialed before rejecting unsafe destination")
 				return nil, errors.New("unexpected dial")
 			}
-			req, err := http.NewRequest(http.MethodGet, "http://example.com/", nil)
+			req, err := http.NewRequest(http.MethodGet, "https://example.com/", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -348,7 +321,6 @@ func TestRequestsRejectDisallowedDestinations(t *testing.T) {
 }
 
 func TestRequestDialsValidatedIPAndPreservesHost(t *testing.T) {
-	t.Setenv("APP_ENV", "test")
 	// Even an environment proxy must not intercept resolution or dialing.
 	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -383,7 +355,8 @@ func TestRequestDialsValidatedIPAndPreservesHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := c.Do(req)
+	// The internal transport is exercised directly to isolate validated dialing.
+	resp, err := c.transport.RoundTrip(req)
 	if err != nil {
 		t.Fatal(err)
 	}

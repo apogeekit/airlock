@@ -5,6 +5,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -19,13 +22,15 @@ import (
 // Only HTTP and DNS are simulated. The public methods use the actual
 // discovery, authorization, session and XRPC implementations.
 type testProvider struct {
-	t            *testing.T
-	state, scope string
-	exchanges    int
+	t                      *testing.T
+	state, scope           string
+	proofHeader, challenge string
+	exchanges              int
 }
 
-func (p *testProvider) LookupTXT(context.Context, string) ([]string, error) {
-	return []string{"did=did:web:alice.example.com"}, nil
+func (p *testProvider) LookupTXT(_ context.Context, name string) ([]string, error) {
+	host := strings.TrimSuffix(strings.TrimPrefix(name, "_atproto."), ".")
+	return []string{"did=did:web:" + host}, nil
 }
 
 func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -37,11 +42,12 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 	resp.Header.Set("DPoP-Nonce", "next-nonce")
 	var body string
 	switch r.URL.String() {
-	case "https://alice.example.com/.well-known/atproto-did":
-		body = "did:web:alice.example.com"
-	case "https://alice.example.com/.well-known/did.json":
+	case "https://alice.example.com/.well-known/atproto-did", "https://alice.test/.well-known/atproto-did":
+		body = "did:web:" + r.URL.Host
+	case "https://alice.example.com/.well-known/did.json", "https://alice.test/.well-known/did.json":
 		body = `{"id":"did:web:alice.example.com","alsoKnownAs":["at://alice.example.com"],
 			"service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.example"}]}`
+		body = strings.ReplaceAll(body, "alice.example.com", r.URL.Host)
 	case "https://pds.example/.well-known/oauth-protected-resource":
 		body = `{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`
 	case "https://auth.example/.well-known/oauth-authorization-server":
@@ -59,10 +65,24 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 			p.t.Fatal(err)
 		}
 		p.state, p.scope = r.PostForm.Get("state"), r.PostForm.Get("scope")
+		p.proofHeader, _, _ = strings.Cut(r.Header.Get("DPoP"), ".")
+		p.challenge = r.PostForm.Get("code_challenge")
 		resp.StatusCode = http.StatusCreated
 		body = `{"request_uri":"urn:example:par","expires_in":90}`
 	case "https://auth.example/token":
 		p.exchanges++
+		verifier := r.PostFormValue("code_verifier")
+		digest := sha256.Sum256([]byte(verifier))
+		proof := strings.Split(r.Header.Get("DPoP"), ".")
+		if len(proof) != 3 || proof[0] != p.proofHeader || verifier == "" ||
+			base64.RawURLEncoding.EncodeToString(digest[:]) != p.challenge {
+			p.t.Fatal("token request lost the original DPoP or PKCE key")
+		}
+		payload, err := base64.RawURLEncoding.DecodeString(proof[1])
+		var claims struct{ Nonce string }
+		if err != nil || json.Unmarshal(payload, &claims) != nil || claims.Nonce != "next-nonce" {
+			p.t.Fatal("token request lost the nonce received during PAR")
+		}
 		body = `{"token_type":"DPoP","access_token":"access-secret","refresh_token":"refresh-secret",
 			"expires_in":3600,"scope":"atproto","sub":"did:web:alice.example.com"}`
 	case "https://pds.example/xrpc/com.atproto.server.getSession":
@@ -173,5 +193,20 @@ func TestCallbackCannotCrossClientIDs(t *testing.T) {
 	cfg.BaseURL = "https://another.example.com"
 	if login, err := p.client(cfg).CompleteAuthorization(t.Context(), callback); login != nil || !errors.Is(err, ErrLoginNotFound) || p.exchanges != 0 {
 		t.Fatal("different client redeemed the pending login")
+	}
+}
+
+func TestTestHandlesRequireClientOptIn(t *testing.T) {
+	t.Setenv("APP_ENV", "development")
+	p := &testProvider{t: t}
+	cfg := testConfig(t)
+	strict := p.client(cfg)
+	cfg.AllowTestHandles = true
+	optIn := p.client(cfg)
+	if _, err := optIn.StartAuthorization(t.Context(), "alice.test", "browser"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strict.StartAuthorization(t.Context(), "alice.test", "browser"); err == nil || !strings.Contains(err.Error(), "reserved TLD") {
+		t.Fatal("test TLD override leaked to another client")
 	}
 }

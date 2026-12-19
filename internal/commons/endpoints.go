@@ -35,6 +35,11 @@ func ParsePDSOrigin(raw string) (*url.URL, error) {
 
 // BuildDIDDocumentURL returns the resolution URL for a supported AT Protocol DID.
 func BuildDIDDocumentURL(did string) (string, error) {
+	return BuildDIDDocumentURLWithPolicy(did, false)
+}
+
+// BuildDIDDocumentURLWithPolicy optionally admits did:web hosts under .test.
+func BuildDIDDocumentURLWithPolicy(did string, allowTestHandles bool) (string, error) {
 	if err := ValidateDID(did); err != nil {
 		return "", err
 	}
@@ -55,7 +60,7 @@ func BuildDIDDocumentURL(did string) (string, error) {
 		if err := ValidateHandle(identifier); err != nil {
 			return "", fmt.Errorf("invalid did:web hostname: %w", err)
 		}
-		if tld := HandleTLD(identifier); !IsAllowedHandleTLD(tld) {
+		if tld := HandleTLD(identifier); !IsAllowedHandleTLDWithPolicy(tld, allowTestHandles) {
 			return "", fmt.Errorf("did:web hostname has reserved TLD %q", tld)
 		}
 		return BuildEndpointURL("https://"+identifier, didWebDocumentPath), nil

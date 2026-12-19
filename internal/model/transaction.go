@@ -16,8 +16,8 @@ type AuthorizationTransaction struct {
 	ClientSigningKeyID   string // The client assertion's kid, not the session's DPoP key.
 	RedirectURI          string
 	Scope                string
-	PKCE                 PKCE
-	State                string
+	PKCE                 PKCE   `json:"-"`
+	State                string `json:"-"`
 	ExpiresAt            time.Time
 
 	// Keep session-specific DPoP state out of ordinary JSON.
@@ -85,4 +85,9 @@ func (t *AuthorizationTransaction) DPoPNonces() *DPoPNonceStore {
 // IsExpired returns true from the deadline onward.
 func (t AuthorizationTransaction) IsExpired(now time.Time) bool {
 	return !now.Before(t.ExpiresAt)
+}
+
+// Format keeps the browser state and PKCE verifier out of formatted logs.
+func (AuthorizationTransaction) Format(s fmt.State, _ rune) {
+	_, _ = s.Write([]byte("AuthorizationTransaction{redacted}"))
 }

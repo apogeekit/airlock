@@ -10,15 +10,6 @@ type AuthorizationTransaction = model.AuthorizationTransaction
 // Use Clone for isolation and SameLogin to guard updates across refreshes.
 type Session = model.Session
 
-// SessionCipher encrypts and authenticates a session together with its ID.
-type SessionCipher = model.SessionCipher
-
-// NewSessionCipher takes a dedicated random 16, 24 or 32 byte AES key.
-// Seal(sessionID, session) and Open(sessionID, data) bind a record to that ID.
-func NewSessionCipher(key []byte) (*SessionCipher, error) {
-	return model.NewSessionCipher(key)
-}
-
 // StorageError marks a backend failure. Keep its underlying cause private.
 type StorageError = model.StorageError
 

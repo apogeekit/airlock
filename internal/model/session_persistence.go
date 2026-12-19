@@ -20,15 +20,19 @@ type SessionCipher struct {
 // NewSessionCipher requires a dedicated, randomly generated AES key (16, 24 or
 // 32 bytes). Keep it separate from the records and rotate it before 2^32 seals.
 func NewSessionCipher(key []byte) (*SessionCipher, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, err
-	}
-	aead, err := cipher.NewGCMWithRandomNonce(block)
+	aead, err := newRecordCipher(key)
 	if err != nil {
 		return nil, err
 	}
 	return &SessionCipher{aead: aead}, nil
+}
+
+func newRecordCipher(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
 const sessionRecordVersion = 1
@@ -77,6 +81,7 @@ func (c *SessionCipher) Seal(sessionID string, session *Session) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	defer clear(key)
 	identity := snapshot.AuthorizationContext.Identity
 	plaintext, err := json.Marshal(sessionRecord{
 		Version:              sessionRecordVersion,
@@ -117,6 +122,7 @@ func (c *SessionCipher) Open(sessionID string, sealed []byte) (*Session, error) 
 		!ValidDPoPAccessToken(record.AccessToken) {
 		return nil, errors.New("open session: invalid or unsupported record")
 	}
+	defer clear(record.DPoPKey)
 	key, err := ecdsa.ParseRawPrivateKey(elliptic.P256(), record.DPoPKey)
 	if err != nil {
 		return nil, errors.New("open session: invalid DPoP key")

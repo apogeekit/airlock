@@ -16,7 +16,7 @@ import (
 type fakeOAuth struct {
 	handle, pendingID, callbackID, rawQuery string
 	queryID, nsid, deletedID                string
-	callbackErr, queryErr                   error
+	callbackErr, queryErr, getErr           error
 }
 
 const authenticatedID = "fresh-authenticated-session"
@@ -29,6 +29,16 @@ func (f *fakeOAuth) StartAuthorization(_ context.Context, handle, id string) (st
 func (f *fakeOAuth) CompleteAuthorization(_ context.Context, callback airlock.Callback) (*airlock.LoginResult, error) {
 	f.callbackID, f.rawQuery = callback.BrowserID, callback.RawQuery
 	return &airlock.LoginResult{SessionID: authenticatedID}, f.callbackErr
+}
+
+func (f *fakeOAuth) GetSession(_ context.Context, id string) (*airlock.Account, error) {
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	if id != authenticatedID {
+		return nil, airlock.ErrReauthenticationRequired
+	}
+	return &airlock.Account{DID: "did:web:alice.example.com", Handle: "alice.example.com"}, nil
 }
 
 func (f *fakeOAuth) Query(_ context.Context, id, nsid string, _ url.Values) (json.RawMessage, error) {
@@ -105,7 +115,7 @@ func TestSignInAccountAndLogout(t *testing.T) {
 		t.Fatal("callback did not save a fresh authenticated session")
 	}
 	w = testRequest(t, handler, "GET", "/", nil, auth, csrf)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `href="/me"`) || fake.queryID != "" {
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `href="/me"`) || !strings.Contains(w.Body.String(), "alice.example.com") || fake.queryID != "" {
 		t.Fatal("sign-in did not reach the home page independently of XRPC")
 	}
 	w = testRequest(t, handler, "GET", "/me", nil, auth)
@@ -167,5 +177,22 @@ func TestCallbackStorageFailure(t *testing.T) {
 		if cookie.Name == sessionCookie {
 			t.Fatal("callback issued an authenticated cookie after a persistence failure")
 		}
+	}
+}
+
+func TestHomeChecksCookieBeforeShowingAnAccount(t *testing.T) {
+	fake := &fakeOAuth{}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	cookie := &http.Cookie{Name: sessionCookie, Value: "old-login"}
+	w := testRequest(t, handler, "GET", "/", nil, cookie)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `action="/login"`) || strings.Contains(w.Body.String(), "Signed in as") ||
+		responseCookie(t, w, sessionCookie).MaxAge >= 0 {
+		t.Fatal("stale cookie kept the user signed in")
+	}
+	fake.getErr = &airlock.StorageError{Cause: errors.New("private db error")}
+	fake.deletedID = ""
+	w = testRequest(t, handler, "GET", "/", nil, cookie)
+	if w.Code != http.StatusServiceUnavailable || fake.deletedID != "" || strings.Contains(w.Body.String(), "private") {
+		t.Fatal("storage failure exposed data or discarded session")
 	}
 }

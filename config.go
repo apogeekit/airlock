@@ -20,15 +20,18 @@ type Config struct {
 	// ClientName is an optional display name for the application.
 	ClientName string
 	// SigningKey is the application's persistent P-256 key.
-	SigningKey *ecdsa.PrivateKey
+	SigningKey *ecdsa.PrivateKey `json:"-"`
 	// Scope is the space-separated set of scopes to declare and request.
 	// It defaults to "atproto" and must always include "atproto".
 	Scope string
 	// Stores supplies both required persistence backends.
-	Stores Stores
+	Stores Stores `json:"-"`
 	// RefreshBuffer defaults to 30 seconds. A pointer to zero disables early
 	// refresh. Airlock caps the buffer at half the access token's lifetime.
 	RefreshBuffer *time.Duration
+	// AllowTestHandles admits .test handles and did:web names for development.
+	// HTTPS and public destination checks still apply.
+	AllowTestHandles bool
 }
 
 // SessionStore is the set of capabilities required by New.
@@ -74,6 +77,9 @@ func newOAuthClient(config Config, network *httpclient.Client, resolver client.T
 	options := []client.ClientOption{
 		client.WithAuthorization(metadata, key, config.Stores.Transactions),
 		client.WithSessionStore(config.Stores.Sessions),
+	}
+	if config.AllowTestHandles {
+		options = append(options, client.WithTestHandles())
 	}
 	if config.RefreshBuffer != nil {
 		options = append(options, client.WithRefreshBuffer(*config.RefreshBuffer))

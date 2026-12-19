@@ -24,6 +24,7 @@ const (
 type oauthClient interface {
 	StartAuthorization(context.Context, string, string) (string, error)
 	CompleteAuthorization(context.Context, airlock.Callback) (*airlock.LoginResult, error)
+	GetSession(context.Context, string) (*airlock.Account, error)
 	Query(context.Context, string, string, url.Values) (json.RawMessage, error)
 	DeleteSession(context.Context, string) error
 }
@@ -39,10 +40,11 @@ var pages = template.Must(template.New("pages").Parse(`
 <meta charset="utf-8">
 <title>Sign in with AT Protocol</title>
 <h1>Sign in with AT Protocol</h1>
-{{if .SignedIn}}
+{{with .Account}}
+<p>Signed in as <strong>{{.Handle}}</strong></p>
 <p><a href="/me">View your account</a></p>
 <form method="post" action="/logout">
-<input type="hidden" name="csrf" value="{{.CSRF}}">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
 <button>Sign out</button>
 </form>
 {{else}}
@@ -97,6 +99,20 @@ func setCookie(w http.ResponseWriter, name, value string, age int) {
 }
 
 func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
+	var account *airlock.Account
+	if id := cookieValue(r, sessionCookie); id != "" {
+		var err error
+		account, err = a.oauth.GetSession(r.Context(), id)
+		if needsLogin(err) {
+			if !a.clearSession(w, r, id) {
+				return
+			}
+			account = nil
+		} else if err != nil {
+			http.Error(w, "Session unavailable. Try again later.", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	token := cookieValue(r, csrfCookie)
 	if token == "" {
 		token = rand.Text()
@@ -104,9 +120,9 @@ func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_ = pages.ExecuteTemplate(w, "home", struct {
-		CSRF     string
-		SignedIn bool
-	}{token, cookieValue(r, sessionCookie) != ""})
+		CSRF    string
+		Account *airlock.Account
+	}{token, account})
 }
 
 func checkForm(w http.ResponseWriter, r *http.Request) bool {
@@ -178,13 +194,10 @@ func (a *webApp) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.oauth.Query(r.Context(), id, "com.atproto.server.getSession", nil)
-	if errors.Is(err, airlock.ErrRefreshUncertain) || errors.Is(err, airlock.ErrReauthenticationRequired) {
-		if err := a.deleteSession(r.Context(), id); err != nil {
-			http.Error(w, "Could not clear your session.", http.StatusServiceUnavailable)
-			return
+	if needsLogin(err) {
+		if a.clearSession(w, r, id) {
+			http.Redirect(w, r, "/", http.StatusSeeOther)
 		}
-		setCookie(w, sessionCookie, "", -1)
-		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
 	if err != nil {
@@ -207,22 +220,26 @@ func (a *webApp) logout(w http.ResponseWriter, r *http.Request) {
 	if !checkForm(w, r) {
 		return
 	}
-	if id := cookieValue(r, sessionCookie); id != "" {
-		if err := a.deleteSession(r.Context(), id); err != nil {
-			http.Error(w, "Could not sign out. Try again.", http.StatusServiceUnavailable)
-			return
-		}
+	if !a.clearSession(w, r, cookieValue(r, sessionCookie)) {
+		return
 	}
-	setCookie(w, sessionCookie, "", -1)
 	setCookie(w, pendingCookie, "", -1)
 	setCookie(w, csrfCookie, "", -1)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (a *webApp) deleteSession(ctx context.Context, id string) error {
-	err := a.oauth.DeleteSession(ctx, id)
-	if errors.Is(err, airlock.ErrReauthenticationRequired) {
-		return nil
+func needsLogin(err error) bool {
+	return errors.Is(err, airlock.ErrRefreshUncertain) || errors.Is(err, airlock.ErrReauthenticationRequired)
+}
+
+func (a *webApp) clearSession(w http.ResponseWriter, r *http.Request, id string) bool {
+	if id != "" {
+		err := a.oauth.DeleteSession(r.Context(), id)
+		if err != nil && !errors.Is(err, airlock.ErrReauthenticationRequired) {
+			http.Error(w, "Could not clear your session. Try again.", http.StatusServiceUnavailable)
+			return false
+		}
 	}
-	return err
+	setCookie(w, sessionCookie, "", -1)
+	return true
 }
