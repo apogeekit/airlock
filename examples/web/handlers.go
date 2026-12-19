@@ -122,11 +122,13 @@ func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Bind the browser before tabs can submit overlapping login requests.
-	if account == nil && cookieValue(r, pendingCookie) == "" {
+	newBinding := account == nil && cookieValue(r, pendingCookie) == ""
+	if newBinding {
 		setCookie(w, pendingCookie, rand.Text(), pendingMaxAge)
 	}
+	// Forms from an expired binding must stay invalid when another tab reloads.
 	token := cookieValue(r, csrfCookie)
-	if token == "" {
+	if newBinding || token == "" {
 		token = rand.Text()
 		setCookie(w, csrfCookie, token, 0)
 	}

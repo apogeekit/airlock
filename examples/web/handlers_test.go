@@ -141,6 +141,9 @@ func TestLoginTabsShareBrowserBinding(t *testing.T) {
 		t.Fatal("the login form needs an independent browser binding")
 	}
 	secondTab := testRequest(t, handler, "GET", "/", nil, csrf, browser)
+	if !strings.Contains(secondTab.Body.String(), csrf.Value) {
+		t.Fatal("opening another login form invalidated the first tab's form token")
+	}
 	for _, cookie := range secondTab.Result().Cookies() {
 		if cookie.Name == pendingCookie && cookie.Value != browser.Value {
 			t.Fatal("opening another login form replaced the browser binding")
@@ -194,6 +197,21 @@ func TestExpiredLoginFormRequiresNewBrowserBinding(t *testing.T) {
 		if w.Code != http.StatusForbidden || fake.handle != "" || len(w.Result().Cookies()) != 0 {
 			t.Fatal("an expired form must not start a login or create a competing browser binding")
 		}
+	}
+
+	// Opening a new form in another tab must not revive the old form.
+	reloaded := testRequest(t, handler, "GET", "/", nil, csrf)
+	browser := responseCookie(t, reloaded, pendingCookie)
+	fresh := responseCookie(t, reloaded, csrfCookie)
+	form := url.Values{"handle": {"alice.example.com"}, "csrf": {csrf.Value}}
+	stale := testRequest(t, handler, "POST", "/login", form, fresh, browser)
+	if stale.Code != http.StatusForbidden || fake.handle != "" {
+		t.Fatal("an expired form started a login under the new browser binding")
+	}
+	form.Set("csrf", fresh.Value)
+	valid := testRequest(t, handler, "POST", "/login", form, fresh, browser)
+	if valid.Code != http.StatusSeeOther || fake.pendingID != browser.Value {
+		t.Fatal("the new form could not start a login")
 	}
 }
 
