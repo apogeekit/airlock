@@ -1,8 +1,8 @@
 # Airlock
 
 Work-in-progress Go library for AT Protocol OAuth. The client verifies
-identities, discovers OAuth metadata, and creates and refreshes server-side
-sessions.
+identities, discovers OAuth metadata, manages server-side sessions, and
+makes authenticated JSON XRPC requests to the user's PDS.
 
 ## Configure the client
 
@@ -129,10 +129,10 @@ Use `oauth.DeleteSession(ctx, authenticatedID)` on logout. This deletes the
 local session, not the authorization server's grant. A refresh cannot undo
 logout or overwrite a replacement session.
 
-Use `Save` for a new login or to update metadata and nonces. For the same
-login, `MemorySessionStore` rejects changes to tokens, expiry, lifetime or
-scope with `storage.ErrSessionChanged`. Only a coordinated `Refresh` can
-replace credentials. `GetSession` already persists those changes.
+Use `Save` for a new login. Saving an old snapshot after a request can undo
+logout. For the same login, `MemorySessionStore` rejects changes to tokens,
+expiry, lifetime or scope with `storage.ErrSessionChanged`. Only a coordinated
+`Refresh` can replace credentials. `GetSession` persists those changes.
 
 `WithSessionStore` accepts any `storage.SessionStore`. Automatic rotation
 requires `storage.RefreshableSessionStore`, implemented by `MemorySessionStore`.
@@ -155,6 +155,50 @@ Use `errors.Is` for the action and `errors.As` for details:
   refresh failures. `errors.Is(err, model.ErrInvalidGrant)` identifies an
   `invalid_grant` rejection, not a transient server failure.
 
+## Make authenticated XRPC requests
+
+Pass the authenticated session ID and a [Lexicon NSID](https://atproto.com/specs/nsid).
+Airlock loads the session, refreshes it if needed, and signs the request for
+its verified PDS. Choose the NSID in application code so the caller can only
+invoke operations your application intends to expose.
+
+```go
+result, err := oauth.Query(ctx, authenticatedID, "com.atproto.server.getSession", nil)
+if err != nil {
+    return err
+}
+var account struct {
+    DID string `json:"did"`
+}
+if err := json.Unmarshal(result, &account); err != nil {
+    return err
+}
+```
+
+`Query` accepts `url.Values`. Repeated values become separate query parameters.
+For a procedure, pass the JSON input required by its Lexicon, or `nil` if
+it takes no input. Request the necessary permissions at sign-in.
+
+```go
+body, err := json.Marshal(recordInput)
+if err != nil {
+    return err
+}
+created, err := oauth.Procedure(ctx, authenticatedID, "com.atproto.repo.createRecord", body)
+```
+
+Both methods return `json.RawMessage` and limit JSON responses to 1 MiB.
+An empty successful procedure returns `nil, nil`. Use `errors.As` with
+`*client.XRPCError` to inspect `StatusCode`, `ErrorCode`, and `Message`.
+Local validation failures have status zero. Server error bodies are limited
+to 64 KiB. Treat server-provided fields as untrusted.
+
+Only an explicit [DPoP challenge](https://www.rfc-editor.org/rfc/rfc9449.html#section-9)
+on HTTP 401 can trigger a retry. Each operation allows one nonce retry and
+one coordinated refresh for `invalid_token`. A timeout, lost response or
+local persistence failure can occur after a write succeeds. Check the
+outcome before resubmitting a procedure.
+
 ## Durable storage
 
 `MemorySessionStore` loses sessions on restart. For multiple processes,
@@ -162,6 +206,13 @@ implement `storage.RefreshableSessionStore` with shared per-ID coordination.
 Reserve the revision durably before sending the refresh request. Commit or
 invalidate only that revision. Never retry an unresolved rotation after a
 timeout, lost lock or failed commit.
+
+XRPC requires `storage.PDSNonceStore`, implemented by `MemorySessionStore`.
+Custom stores must atomically check `SameLogin` and the PDS, then update
+only that origin's nonce on the existing session. When committing a rotation,
+keep the token response nonce for the token endpoint's origin and preserve
+concurrent updates for other origins. A nonce write must never create a
+session or replace credentials.
 
 To persist a session, create a `model.SessionCipher`
 with `model.NewSessionCipher(key)`. Store the bytes from

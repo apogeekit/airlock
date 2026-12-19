@@ -1,10 +1,37 @@
 package model
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 )
+
+// XRPCError describes a PDS rejection. A zero status means local input
+// validation failed. Treat server-supplied ErrorCode and Message as untrusted.
+type XRPCError struct {
+	StatusCode int
+	ErrorCode  string
+	Message    string
+}
+
+func (e *XRPCError) Error() string {
+	if e.StatusCode == 0 {
+		return "invalid XRPC request"
+	}
+	return fmt.Sprintf("XRPC request failed with HTTP status %d", e.StatusCode)
+}
+
+// ParseXRPCError retains the HTTP status even for an empty or malformed body.
+func ParseXRPCError(status int, data []byte) *XRPCError {
+	out := &XRPCError{StatusCode: status}
+	fields, err := decodeJSONObject(data)
+	if err == nil {
+		_ = json.Unmarshal(fields["error"], &out.ErrorCode)
+		_ = json.Unmarshal(fields["message"], &out.Message)
+	}
+	return out
+}
 
 var (
 	ErrLoginNotFound            = errors.New("pending login not found or expired")

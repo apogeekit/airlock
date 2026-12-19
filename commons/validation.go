@@ -3,6 +3,7 @@ package commons
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -38,6 +39,30 @@ func ValidateDID(did string) error {
 		}
 	}
 	return nil
+}
+
+// NormalizeNSID validates an XRPC Lexicon ID, folding only its reversed
+// domain name to lowercase. See https://atproto.com/specs/nsid.
+func NormalizeNSID(nsid string) (string, error) {
+	dot := strings.LastIndexByte(nsid, '.')
+	if dot < 1 || dot > maxDNSNameLength {
+		return "", errors.New("invalid NSID authority")
+	}
+	authority, name := nsid[:dot], nsid[dot+1:]
+	labels := strings.Split(authority, ".")
+	slices.Reverse(labels)
+	if err := ValidateHandle(strings.Join(labels, ".")); err != nil {
+		return "", errors.New("invalid NSID authority")
+	}
+	if len(name) == 0 || len(name) > 63 || !unicode.IsLetter(rune(name[0])) {
+		return "", errors.New("invalid NSID name")
+	}
+	for _, r := range name {
+		if !isASCIIAlphanumeric(r) {
+			return "", errors.New("invalid NSID name")
+		}
+	}
+	return strings.ToLower(authority) + "." + name, nil
 }
 
 // ValidateHandle checks AT Protocol handle syntax and accepts mixed case.

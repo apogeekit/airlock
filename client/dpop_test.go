@@ -104,7 +104,10 @@ func TestSetDPoPHeadersReplacesFactoryCredentials(t *testing.T) {
 			if req.Header["authorization"] != nil || req.Header["DPoP"] != nil {
 				t.Error("noncanonical factory credentials survived")
 			}
-			verifyDPoPProof(t, req.Header.Get("DPoP"), &key.PublicKey)
+			proof := verifyDPoPProof(t, req.Header.Get("DPoP"), &key.PublicKey)
+			if tt.accessToken != "" && proof.AccessTokenHash != "Pxa-1wifRlPl7yG_0oJNfzqq7MelmOfonFgOFgapzFI" {
+				t.Error("proof is not bound to the supplied access token")
+			}
 		})
 	}
 }
@@ -116,8 +119,8 @@ func TestSendDPoPRequestNonceRetry(t *testing.T) {
 		if req.Method != http.MethodPost || req.URL.RequestURI() != "/par?tenant=one" {
 			t.Errorf("unexpected request: %s %s", req.Method, req.URL.RequestURI())
 		}
-		if req.Header.Get("Authorization") != "DPoP access-token" {
-			t.Error("missing DPoP authorization")
+		if req.Header.Get("Authorization") != "" {
+			t.Error("unexpected access token at authorization server")
 		}
 		proofs <- req.Header.Get("DPoP")
 		if req.PostFormValue("scope") != "atproto" {
@@ -159,7 +162,7 @@ func TestSendDPoPRequestNonceRetry(t *testing.T) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return req, nil
 	}
-	resp, err := client.sendDPoPRequest(t.Context(), key, &nonces, "access-token", build)
+	resp, err := client.sendDPoPRequest(t.Context(), key, &nonces, "", build)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +174,7 @@ func TestSendDPoPRequestNonceRetry(t *testing.T) {
 	for _, wantNonce := range []string{"previous", "challenge"} {
 		claims := verifyDPoPProof(t, <-proofs, &key.PublicKey)
 		if claims.HTTPMethod != http.MethodPost || claims.TargetURI != server.URL+"/par" ||
-			claims.AccessTokenHash != "Pxa-1wifRlPl7yG_0oJNfzqq7MelmOfonFgOFgapzFI" || claims.Nonce != wantNonce {
+			claims.AccessTokenHash != "" || claims.Nonce != wantNonce {
 			t.Fatalf("unexpected request binding: %+v, want nonce %q", claims, wantNonce)
 		}
 		if claims.JWTID == "" || claims.JWTID == previousID {
@@ -218,7 +221,11 @@ func TestSendDPoPRequestFinalResponse(t *testing.T) {
 					t.Error("expected a proof without authorization")
 				}
 				final = &trackedMetadataBody{Reader: strings.NewReader(tt.body)}
-				return dpopResponse(tt.status, fmt.Sprintf("nonce-%d", attempts), final), nil
+				resp := dpopResponse(tt.status, fmt.Sprintf("nonce-%d", attempts), final)
+				if tt.status == http.StatusUnauthorized {
+					resp.Header.Set("WWW-Authenticate", `DPoP error="use_dpop_nonce"`)
+				}
+				return resp, nil
 			}))
 			resp, err := client.sendDPoPRequest(t.Context(), key, &nonces, "", newDPoPTestRequest)
 			if err != nil {

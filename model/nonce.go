@@ -55,6 +55,16 @@ func (s *DPoPNonceStore) Set(targetURL string, nonce string) error {
 	return nil
 }
 
+// SameDPoPNonceOrigin reports whether two HTTPS URLs share a nonce store entry.
+func SameDPoPNonceOrigin(a, b string) bool {
+	first, err := dpopNonceOrigin(a)
+	if err != nil {
+		return false
+	}
+	second, err := dpopNonceOrigin(b)
+	return err == nil && first == second
+}
+
 func dpopNonceOrigin(targetURL string) (string, error) {
 	u, err := parseHTTPSURL(targetURL)
 	if err != nil {

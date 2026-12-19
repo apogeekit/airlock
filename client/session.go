@@ -19,20 +19,28 @@ func (c *atProtoOAuthClient) GetSession(ctx context.Context, sessionID string) (
 	if err != nil || !initial.NeedsRefresh(time.Now(), c.refreshBuffer) {
 		return initial, err
 	}
+	return c.refreshStoredSession(ctx, sessionID, initial, false)
+}
 
+// A 401 can arrive after another request has already rotated the token.
+func (c *atProtoOAuthClient) refreshStoredSession(ctx context.Context, sessionID string, initial *model.Session, rejected bool) (*model.Session, error) {
 	store, ok := c.sessionStore.(storage.RefreshableSessionStore)
 	if !ok {
 		// Get followed by Save could replay a token or undo logout.
-		if !initial.IsAccessTokenExpired(time.Now()) {
+		if !rejected && !initial.IsAccessTokenExpired(time.Now()) {
 			return initial, nil
 		}
 		return nil, requireLogin(model.ErrSessionExpired)
 	}
-	err = store.Refresh(ctx, sessionID, initial, func(ctx context.Context, current *model.Session) (*model.Session, error) {
+	err := store.Refresh(ctx, sessionID, initial, func(ctx context.Context, current *model.Session) (*model.Session, error) {
 		if !initial.SameLogin(current) {
 			return nil, storage.ErrSessionChanged
 		}
-		if !current.NeedsRefresh(time.Now(), c.refreshBuffer) {
+		if rejected {
+			if current.AccessToken != initial.AccessToken {
+				return nil, nil
+			}
+		} else if !current.NeedsRefresh(time.Now(), c.refreshBuffer) {
 			return nil, nil
 		}
 		if !current.CanRefresh() {
@@ -57,7 +65,7 @@ func (c *atProtoOAuthClient) GetSession(ctx context.Context, sessionID string) (
 	if !initial.SameLogin(session) {
 		return nil, requireLogin(storage.ErrSessionChanged)
 	}
-	if session.IsAccessTokenExpired(time.Now()) {
+	if session.IsAccessTokenExpired(time.Now()) || (rejected && session.AccessToken == initial.AccessToken) {
 		return nil, requireLogin(model.ErrSessionExpired)
 	}
 	return session, nil

@@ -15,7 +15,7 @@ import (
 var ErrSessionNotFound = errors.New("session not found")
 
 // ErrSessionChanged signals a replaced login, stale revision, or spent refresh token.
-var ErrSessionChanged = errors.New("session changed during refresh")
+var ErrSessionChanged = errors.New("session changed")
 
 // SessionStore keys sessions by opaque ID, not DID. Implementations must
 // support concurrent use, preserve DPoP keys and per-origin nonces, and
@@ -32,6 +32,16 @@ type SessionStore interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
+// PDSNonceStore persists nonces from authenticated XRPC requests.
+type PDSNonceStore interface {
+	SessionStore
+
+	// UpdatePDSNonce atomically changes only the verified PDS origin's nonce
+	// on the current login, including during rotation. Return ErrSessionNotFound
+	// on logout or ErrSessionChanged if the login or PDS changed.
+	UpdatePDSNonce(ctx context.Context, sessionID string, expected *model.Session, nonce string) error
+}
+
 // RefreshFunc returns a replacement for the supplied snapshot, or (nil, nil) to keep it.
 type RefreshFunc func(context.Context, *model.Session) (*model.Session, error)
 
@@ -41,6 +51,7 @@ type RefreshableSessionStore interface {
 
 	// Refresh serializes by ID. Reload under the lock and verify SameLogin
 	// against expected before starting or joining a refresh for that revision.
+	// Skip rotation if another caller has already replaced the access token.
 	// Cancellation stops the wait, not the rotation. Never replay a spent token.
 	// Commit atomically before success. Return ErrSessionNotFound on deletion
 	// or ErrSessionChanged on replacement, even if the ID was reused.
@@ -70,6 +81,7 @@ func sameCredentials(a, b *model.Session) bool {
 
 type sessionRefresh struct {
 	original *model.Session
+	pdsNonce string // Latest PDS nonce received during rotation.
 	done     chan struct{}
 	err      error
 }
@@ -84,7 +96,7 @@ func sessionKey(sessionID string) [sha256.Size]byte {
 	return sha256.Sum256([]byte(sessionID))
 }
 
-// Save accepts metadata and nonce updates, but not same-login token changes.
+// Save creates or replaces a login. Use UpdatePDSNonce for in-flight requests.
 func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session *model.Session) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return errors.New("save session: session ID is required")
@@ -132,6 +144,35 @@ func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*model.
 	return entry.snapshot.Clone()
 }
 
+// UpdatePDSNonce keeps the revision stable so an in-flight refresh can commit.
+func (s *MemorySessionStore) UpdatePDSNonce(ctx context.Context, sessionID string, expected *model.Session, nonce string) error {
+	key := sessionKey(sessionID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	entry := s.sessions[key]
+	current := entry.snapshot
+	if current == nil {
+		return ErrSessionNotFound
+	}
+	pds := current.AuthorizationContext.Identity.PDS
+	if !expected.SameLogin(current) || expected.AuthorizationContext.Identity.PDS != pds {
+		return ErrSessionChanged
+	}
+	if entry.refreshErr != nil {
+		return entry.refreshErr
+	}
+	if err := current.DPoPNonces().Set(pds, nonce); err != nil {
+		return err
+	}
+	if pending := s.refreshing[key]; pending != nil && pending.original == current {
+		pending.pdsNonce = nonce
+	}
+	return nil
+}
+
 // Delete removes the session identified by sessionID.
 func (s *MemorySessionStore) Delete(ctx context.Context, sessionID string) error {
 	key := sessionKey(sessionID)
@@ -175,6 +216,11 @@ func (s *MemorySessionStore) Refresh(ctx context.Context, sessionID string, expe
 		}
 		pending := s.refreshing[key]
 		if pending == nil {
+			// A late 401 must not reserve the new token's refresh slot.
+			if current.AccessToken != expected.AccessToken {
+				s.mu.Unlock()
+				return nil
+			}
 			if s.refreshing == nil {
 				s.refreshing = make(map[[sha256.Size]byte]*sessionRefresh)
 			}
@@ -208,7 +254,7 @@ func (s *MemorySessionStore) runRefresh(ctx context.Context, key [sha256.Size]by
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		pending.err = s.finishRefresh(key, pending.original, snapshot, err)
+		pending.err = s.finishRefresh(key, pending, snapshot, err)
 		delete(s.refreshing, key)
 		close(pending.done)
 	}()
@@ -217,7 +263,8 @@ func (s *MemorySessionStore) runRefresh(ctx context.Context, key [sha256.Size]by
 }
 
 // Apply the outcome and the revision check under the same lock.
-func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, original, next *model.Session, err error) error {
+func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, pending *sessionRefresh, next *model.Session, err error) error {
+	original := pending.original
 	entry := s.sessions[key]
 	if entry.snapshot == nil {
 		return ErrSessionNotFound
@@ -240,6 +287,16 @@ func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, original, next
 		}
 		err = errors.Join(ErrSessionChanged, err)
 	} else if err == nil && next != nil {
+		pds := original.AuthorizationContext.Identity.PDS
+		token := original.AuthorizationContext.AuthorizationServer.TokenEndpoint
+		// On a shared origin the token response already supplied the nonce.
+		if pending.pdsNonce != "" && !model.SameDPoPNonceOrigin(pds, token) {
+			if err := next.DPoPNonces().Set(pds, pending.pdsNonce); err != nil {
+				entry.refreshErr = model.ErrRefreshUncertain
+				s.sessions[key] = entry
+				return &model.StorageError{Cause: err}
+			}
+		}
 		entry.snapshot = next
 	}
 	if uncertain {

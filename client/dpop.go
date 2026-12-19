@@ -46,8 +46,8 @@ func dispatchFailure(err error) error {
 	return &requestFailure{cause: err, uncertain: !unsent}
 }
 
-// sendDPoPRequest retries once on a nonce challenge. The caller must close
-// the final response body, even if the server challenges again.
+// sendDPoPRequest retries authorization-server nonce challenges once.
+// The caller handles PDS challenges and closes the returned response body.
 func (c *atProtoOAuthClient) sendDPoPRequest(
 	ctx context.Context,
 	key *ecdsa.PrivateKey,
@@ -107,6 +107,9 @@ func (c *atProtoOAuthClient) sendDPoPRequest(
 		}
 		if err != nil {
 			defer resp.Body.Close()
+			if accessToken != "" && resp.StatusCode >= http.StatusBadRequest {
+				return nil, fmt.Errorf("invalid DPoP-Nonce: %w: %w", err, readXRPCError(resp))
+			}
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				return nil, fmt.Errorf("invalid DPoP-Nonce: %w", &requestFailure{cause: err, uncertain: true})
 			}
@@ -116,11 +119,11 @@ func (c *atProtoOAuthClient) sendDPoPRequest(
 			}
 			return nil, err
 		}
-		// Once the budget is exhausted, even a 400 body belongs to the caller.
-		if attempt == maxDPoPAttempts {
+		// A PDS's 400 JSON body must never authorize a procedure replay.
+		if accessToken != "" || attempt == maxDPoPAttempts {
 			return resp, nil
 		}
-		challenge, err := isDPoPNonceChallenge(resp)
+		challenge, err := isAuthorizationNonceChallenge(resp)
 		if err != nil {
 			resp.Body.Close()
 			return nil, err
@@ -159,9 +162,8 @@ func setDPoPHeaders(req *http.Request, key *ecdsa.PrivateKey, nonces *model.DPoP
 	return nil
 }
 
-// isDPoPNonceChallenge checks authorization-server errors (RFC 9449 §8.1)
-// after the response nonce has been validated.
-func isDPoPNonceChallenge(resp *http.Response) (bool, error) {
+// The authorization server signals a nonce challenge in JSON (RFC 9449 §8.1).
+func isAuthorizationNonceChallenge(resp *http.Response) (bool, error) {
 	if resp.StatusCode != http.StatusBadRequest {
 		return false, nil
 	}

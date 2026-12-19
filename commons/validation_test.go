@@ -121,3 +121,28 @@ func TestIsAllowedHandleTLD(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeNSID(t *testing.T) {
+	label := strings.Repeat("a", 63)
+	domain := strings.Join([]string{label, label, label, label[:61]}, ".")
+	longest := domain + "." + label
+	for input, want := range map[string]string{
+		"a.b.C":                  "a.b.C",
+		"CoM.9-Apps.repo.getV2":  "com.9-apps.repo.getV2",
+		"com.atproto.getSession": "com.atproto.getSession",
+		longest:                  longest,
+	} {
+		if got, err := NormalizeNSID(input); err != nil || got != want {
+			t.Errorf("NormalizeNSID(%q) = %q, %v, want %q", input, got, err, want)
+		}
+	}
+	for _, invalid := range []string{
+		"", ".a.b", "a.b", "a.b.", "a..b.c", "-a.b.c", "a.b-.c", "9a.b.c", "a.b.1x",
+		"a.b.get-x", "a.b.get_x", "a.b.get#main", "a.b.get?x", "a.b.get/a", "a.b.%2f",
+		"é.b.c", "a.b.É", "a.b.x\n", label + "x.b.c", domain + "x.c", "a.b." + label + "x",
+	} {
+		if _, err := NormalizeNSID(invalid); err == nil {
+			t.Errorf("accepted invalid NSID %q", invalid)
+		}
+	}
+}

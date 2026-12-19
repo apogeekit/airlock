@@ -308,6 +308,12 @@ func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 		if err := store.Save(ctx, "id", snapshot); !errors.Is(err, ErrSessionChanged) {
 			t.Errorf("stale Save: %v, want ErrSessionChanged", err)
 		}
+		err := store.Refresh(ctx, "id", snapshot, func(context.Context, *model.Session) (*model.Session, error) {
+			return nil, errors.New("stale caller reserved the current token")
+		})
+		if err != nil {
+			t.Errorf("late rejection of an older access token: %v", err)
+		}
 	}
 	got, err := store.Get(ctx, "id")
 	if err != nil || got.RefreshToken != "rt3" || got.AccessToken != "access-rt3" {
@@ -392,6 +398,9 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 				if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, model.ErrRefreshUncertain) {
 					t.Errorf("expected a blocked refresh: %v", err)
 				}
+				if err := store.UpdatePDSNonce(ctx, "id", session, "late"); !errors.Is(err, model.ErrRefreshUncertain) {
+					t.Errorf("expected a blocked nonce update: %v", err)
+				}
 			} else if err != nil || got.RefreshToken != session.RefreshToken {
 				t.Errorf("unexpected credential change: %v", err)
 			}
@@ -399,5 +408,125 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 				t.Error("refresh reservation was not released")
 			}
 		})
+	}
+}
+
+func TestUpdatePDSNonceChecksLogin(t *testing.T) {
+	ctx := t.Context()
+	var store PDSNonceStore = NewMemorySessionStore()
+	original := authenticatedSession(t)
+	if err := store.Save(ctx, "id", original); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdatePDSNonce(ctx, "id", original, "first"); err != nil {
+		t.Fatal(err)
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := store.UpdatePDSNonce(canceled, "id", original, "canceled"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled update: %v", err)
+	}
+	if err := store.UpdatePDSNonce(ctx, "id", original, "invalid nonce"); err == nil {
+		t.Error("accepted an invalid nonce")
+	}
+	changed := *original
+	changed.AuthorizationContext.Identity.PDS = "https://other.example"
+	for _, expected := range []*model.Session{nil, &changed, authenticatedSession(t)} {
+		if err := store.UpdatePDSNonce(ctx, "id", expected, "wrong"); !errors.Is(err, ErrSessionChanged) {
+			t.Errorf("changed login: %v", err)
+		}
+	}
+	got, err := store.Get(ctx, "id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pds := original.AuthorizationContext.Identity.PDS
+	if nonce, _ := got.DPoPNonces().Get(pds); nonce != "first" {
+		t.Error("failed update changed the stored nonce")
+	}
+	if nonce, _ := original.DPoPNonces().Get(pds); nonce != "" {
+		t.Error("modified the caller's snapshot")
+	}
+	if err := store.Delete(ctx, "id"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpdatePDSNonce(ctx, "id", original, "late"); !errors.Is(err, ErrSessionNotFound) {
+		t.Errorf("update after logout: %v", err)
+	}
+	if _, err := store.Get(ctx, "id"); !errors.Is(err, ErrSessionNotFound) {
+		t.Error("nonce update restored a deleted session")
+	}
+}
+
+func TestUpdatePDSNonceDuringAndAfterRotation(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemorySessionStore()
+	original := authenticatedSession(t)
+	if err := store.Save(ctx, "id", original); err != nil {
+		t.Fatal(err)
+	}
+	pds := original.AuthorizationContext.Identity.PDS
+	token := original.AuthorizationContext.AuthorizationServer.TokenEndpoint
+	err := store.Refresh(ctx, "id", original, func(ctx context.Context, next *model.Session) (*model.Session, error) {
+		next.AccessToken, next.RefreshToken = "new-access", "new-refresh"
+		if err := next.DPoPNonces().Set(token, "new-auth-nonce"); err != nil {
+			return nil, err
+		}
+		// Simulate two PDS responses after the refresh snapshot was taken.
+		for _, nonce := range []string{"first", "second"} {
+			if err := store.UpdatePDSNonce(ctx, "id", original, nonce); err != nil {
+				return nil, err
+			}
+		}
+		return next, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		got, err := store.Get(ctx, "id")
+		if err != nil || got.AccessToken != "new-access" || got.RefreshToken != "new-refresh" {
+			t.Fatalf("lost rotated credentials: %v", err)
+		}
+		if nonce, _ := got.DPoPNonces().Get(token); nonce != "new-auth-nonce" {
+			t.Error("replaced the authorization server nonce")
+		}
+		if nonce, _ := got.DPoPNonces().Get(pds); nonce != want {
+			t.Errorf("PDS nonce = %q, want %q", nonce, want)
+		}
+	}
+	check("second")
+	if err := store.UpdatePDSNonce(ctx, "id", original, "late"); err != nil {
+		t.Fatal(err)
+	}
+	check("late")
+}
+
+func TestRefreshKeepsTokenNonceOnSharedOrigin(t *testing.T) {
+	ctx := t.Context()
+	store := NewMemorySessionStore()
+	s := authenticatedSession(t)
+	s.AuthorizationContext.Identity.PDS = "https://AUTH.example:0443"
+	if err := store.Save(ctx, "id", s); err != nil {
+		t.Fatal(err)
+	}
+	token := s.AuthorizationContext.AuthorizationServer.TokenEndpoint
+	err := store.Refresh(ctx, "id", s, func(ctx context.Context, next *model.Session) (*model.Session, error) {
+		if err := store.UpdatePDSNonce(ctx, "id", s, "earlier-pds"); err != nil {
+			return nil, err
+		}
+		next.AccessToken = "rotated"
+		return next, next.DPoPNonces().Set(token, "latest-token")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.Get(ctx, "id")
+	if err != nil || got.AccessToken != "rotated" {
+		t.Fatalf("lost rotation: %v", err)
+	}
+	if nonce, err := got.DPoPNonces().Get(token); err != nil || nonce != "latest-token" {
+		t.Errorf("shared nonce = %q, %v, want latest-token", nonce, err)
 	}
 }

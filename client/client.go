@@ -3,8 +3,10 @@ package client
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"reflect"
 	"slices"
 	"time"
@@ -32,6 +34,13 @@ type ATProtoOAuthClient interface {
 
 	// DeleteSession logs out this session locally, without revoking other logins.
 	DeleteSession(ctx context.Context, sessionID string) error
+
+	// Query performs an authenticated XRPC GET on the session's PDS.
+	Query(ctx context.Context, sessionID, nsid string, params url.Values) (json.RawMessage, error)
+
+	// Procedure performs an authenticated XRPC POST on the session's PDS.
+	// Pass nil for no input. Transport failures never trigger a replay.
+	Procedure(ctx context.Context, sessionID, nsid string, body json.RawMessage) (json.RawMessage, error)
 
 	// Discover returns the verified identity for a handle and the validated
 	// metadata for the authorization server advertised by its PDS.
@@ -115,6 +124,7 @@ func WithAuthorization(
 
 // WithSessionStore enables GetSession and DeleteSession with WithAuthorization.
 // Automatic rotation requires a storage.RefreshableSessionStore.
+// Query and Procedure require a storage.PDSNonceStore.
 func WithSessionStore(store storage.SessionStore) ClientOption {
 	return func(c *atProtoOAuthClient) error {
 		if nilStore(store) {
