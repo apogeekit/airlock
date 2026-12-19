@@ -113,12 +113,12 @@ func validateES256Header(fields map[string]json.RawMessage) error {
 }
 
 func validateES256Key(key *ecdsa.PrivateKey) error {
-	_, err := cloneES256Key(key)
+	_, err := CloneSigningKey(key)
 	return err
 }
 
-// cloneES256Key validates the key and returns an independent copy of it.
-func cloneES256Key(key *ecdsa.PrivateKey) (*ecdsa.PrivateKey, error) {
+// CloneSigningKey validates the key and returns an independent copy of it.
+func CloneSigningKey(key *ecdsa.PrivateKey) (*ecdsa.PrivateKey, error) {
 	switch {
 	case key == nil:
 		return nil, errors.New("private key is required")

@@ -110,7 +110,7 @@ func (s *Session) Clone() (*Session, error) {
 		!ValidDPoPAccessToken(s.AccessToken) || s.Scope == "" || s.dpopNonces == nil {
 		return nil, errors.New("session: incomplete session")
 	}
-	key, err := cloneES256Key(s.dpopKey)
+	key, err := CloneSigningKey(s.dpopKey)
 	if err != nil {
 		return nil, err
 	}

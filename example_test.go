@@ -1,0 +1,36 @@
+package airlock_test
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+
+	"github.com/apogeekit/airlock"
+)
+
+func ExampleNew() {
+	// For this example only. Load a persistent key in a real deployment.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	oauth, err := airlock.New(airlock.Config{
+		BaseURL:    "https://app.example.com",
+		ClientName: "Example",
+		SigningKey: key,
+		Stores:     airlock.MemoryStores(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /oauth/client-metadata.json", oauth.MetadataHandler())
+
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/oauth/client-metadata.json", nil))
+	fmt.Println(w.Code, w.Header().Get("Content-Type"))
+	// Output: 200 application/json
+}
