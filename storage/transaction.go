@@ -1,4 +1,3 @@
-// Package storage defines persistence contracts for Airlock.
 package storage
 
 import (
@@ -7,8 +6,6 @@ import (
 	"maps"
 	"sync"
 	"time"
-
-	"github.com/apogeekit/airlock/model"
 )
 
 // ErrDuplicateState means a pending transaction already owns the state.
@@ -17,19 +14,19 @@ var ErrDuplicateState = errors.New("duplicate pending login state")
 // TransactionStore binds pending logins to browser sessions. Implementations
 // must be safe for concurrent use and preserve the entire transaction, including
 // the DPoP key and nonces that ordinary JSON encoding omits. Report backend
-// failures as *model.StorageError.
+// failures as *StorageError.
 type TransactionStore interface {
 	// Call Save after the pushed authorization request so the transaction
 	// includes the selected signing key ID and latest DPoP nonce.
 	// Save requires a non-empty session ID and state and an unexpired transaction.
 	// A session may have multiple pending states. A state already pending in
 	// any session must return ErrDuplicateState without replacing the original.
-	Save(ctx context.Context, sessionID string, transaction *model.AuthorizationTransaction) error
+	Save(ctx context.Context, sessionID string, transaction *AuthorizationTransaction) error
 
 	// Take atomically retrieves and removes the transaction for sessionID and
-	// state. Missing, expired and wrong-session lookups return model.ErrLoginNotFound.
+	// state. Missing, expired and wrong-session lookups return ErrLoginNotFound.
 	// A session mismatch must leave the transaction available to its owner.
-	Take(ctx context.Context, sessionID, state string) (*model.AuthorizationTransaction, error)
+	Take(ctx context.Context, sessionID, state string) (*AuthorizationTransaction, error)
 }
 
 // MemoryTransactionStore holds pending logins in one process. Its zero value
@@ -42,7 +39,7 @@ type MemoryTransactionStore struct {
 
 type pendingTransaction struct {
 	sessionID   string
-	transaction model.AuthorizationTransaction
+	transaction AuthorizationTransaction
 }
 
 // NewMemoryTransactionStore returns an empty, process-local transaction store.
@@ -51,7 +48,7 @@ func NewMemoryTransactionStore() *MemoryTransactionStore {
 }
 
 // Save copies the transaction by value, retaining its DPoP key and nonce store.
-func (s *MemoryTransactionStore) Save(ctx context.Context, sessionID string, transaction *model.AuthorizationTransaction) error {
+func (s *MemoryTransactionStore) Save(ctx context.Context, sessionID string, transaction *AuthorizationTransaction) error {
 	if sessionID == "" || transaction == nil || transaction.State == "" {
 		return errors.New("save transaction: session ID, transaction and state are required")
 	}
@@ -84,7 +81,7 @@ func (s *MemoryTransactionStore) Save(ctx context.Context, sessionID string, tra
 }
 
 // Take consumes a pending login only for the initiating browser session.
-func (s *MemoryTransactionStore) Take(ctx context.Context, sessionID, state string) (*model.AuthorizationTransaction, error) {
+func (s *MemoryTransactionStore) Take(ctx context.Context, sessionID, state string) (*AuthorizationTransaction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -92,11 +89,11 @@ func (s *MemoryTransactionStore) Take(ctx context.Context, sessionID, state stri
 	}
 	pending := s.byState[state]
 	if pending == nil || pending.sessionID != sessionID {
-		return nil, model.ErrLoginNotFound
+		return nil, ErrLoginNotFound
 	}
 	delete(s.byState, state)
 	if pending.transaction.IsExpired(time.Now()) {
-		return nil, model.ErrLoginNotFound
+		return nil, ErrLoginNotFound
 	}
 	return &pending.transaction, nil
 }

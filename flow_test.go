@@ -12,8 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apogeekit/airlock/httpclient"
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock/internal/httpclient"
 	"github.com/apogeekit/airlock/storage"
 )
 
@@ -147,7 +146,7 @@ func TestCompleteAndUseSession(t *testing.T) {
 
 type failingSessions struct{ storage.MemorySessionStore }
 
-func (*failingSessions) Save(context.Context, string, *model.Session) error {
+func (*failingSessions) Save(context.Context, string, *storage.Session) error {
 	return errors.New("private database detail")
 }
 

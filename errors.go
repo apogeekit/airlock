@@ -1,6 +1,6 @@
 package airlock
 
-import "github.com/apogeekit/airlock/model"
+import "github.com/apogeekit/airlock/internal/model"
 
 var (
 	// ErrLoginNotFound indicates a missing, expired or already consumed login.

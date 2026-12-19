@@ -13,7 +13,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock/internal/model"
 )
 
 func authenticatedSession(t *testing.T) *model.Session {

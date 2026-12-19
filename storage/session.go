@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock/internal/model"
 )
 
 // ErrSessionNotFound means no authenticated session exists for the supplied ID.
@@ -19,14 +19,14 @@ var ErrSessionChanged = errors.New("session changed")
 
 // SessionStore keys sessions by opaque ID, not DID. Implementations must
 // support concurrent use, preserve DPoP keys and per-origin nonces, and
-// report backend failures as *model.StorageError.
+// report backend failures as *StorageError.
 type SessionStore interface {
 	// Save creates or replaces a login. For an existing login, only Refresh
 	// may replace credentials in a RefreshableSessionStore.
-	Save(ctx context.Context, sessionID string, session *model.Session) error
+	Save(ctx context.Context, sessionID string, session *Session) error
 
 	// Get returns a copy or ErrSessionNotFound. Token expiry does not end the session.
-	Get(ctx context.Context, sessionID string) (*model.Session, error)
+	Get(ctx context.Context, sessionID string) (*Session, error)
 
 	// Delete removes only this session, or returns ErrSessionNotFound.
 	Delete(ctx context.Context, sessionID string) error
@@ -39,11 +39,11 @@ type PDSNonceStore interface {
 	// UpdatePDSNonce atomically changes only the verified PDS origin's nonce
 	// on the current login, including during rotation. Return ErrSessionNotFound
 	// on logout or ErrSessionChanged if the login or PDS changed.
-	UpdatePDSNonce(ctx context.Context, sessionID string, expected *model.Session, nonce string) error
+	UpdatePDSNonce(ctx context.Context, sessionID string, expected *Session, nonce string) error
 }
 
 // RefreshFunc returns a replacement for the supplied snapshot, or (nil, nil) to keep it.
-type RefreshFunc func(context.Context, *model.Session) (*model.Session, error)
+type RefreshFunc func(context.Context, *Session) (*Session, error)
 
 // RefreshableSessionStore coordinates token rotation across clients.
 type RefreshableSessionStore interface {
@@ -57,7 +57,7 @@ type RefreshableSessionStore interface {
 	// or ErrSessionChanged on replacement, even if the ID was reused.
 	// Invalidate the attempted revision on ErrInvalidGrant or ErrTokenSubjectMismatch.
 	// Block reuse on ErrRefreshUncertain or a failed commit after rotation.
-	Refresh(ctx context.Context, sessionID string, expected *model.Session, refresh RefreshFunc) error
+	Refresh(ctx context.Context, sessionID string, expected *Session, refresh RefreshFunc) error
 }
 
 // MemorySessionStore holds sessions in one process until deleted or replaced.
@@ -69,18 +69,18 @@ type MemorySessionStore struct {
 }
 
 type storedSession struct {
-	snapshot   *model.Session
+	snapshot   *Session
 	refreshErr error
 }
 
-func sameCredentials(a, b *model.Session) bool {
+func sameCredentials(a, b *Session) bool {
 	return a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken &&
 		a.AccessTokenExpiresAt.Equal(b.AccessTokenExpiresAt) &&
 		a.AccessTokenLifetime == b.AccessTokenLifetime && a.Scope == b.Scope
 }
 
 type sessionRefresh struct {
-	original *model.Session
+	original *Session
 	pdsNonce string // Latest PDS nonce received during rotation.
 	done     chan struct{}
 	err      error
@@ -97,7 +97,7 @@ func sessionKey(sessionID string) [sha256.Size]byte {
 }
 
 // Save creates or replaces a login. Use UpdatePDSNonce for in-flight requests.
-func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session *model.Session) error {
+func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session *Session) error {
 	if strings.TrimSpace(sessionID) == "" {
 		return errors.New("save session: session ID is required")
 	}
@@ -127,7 +127,7 @@ func (s *MemorySessionStore) Save(ctx context.Context, sessionID string, session
 }
 
 // Get returns an independent snapshot without refreshing it.
-func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*model.Session, error) {
+func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*Session, error) {
 	key := sessionKey(sessionID)
 	s.mu.RLock()
 	entry := s.sessions[key]
@@ -138,14 +138,14 @@ func (s *MemorySessionStore) Get(ctx context.Context, sessionID string) (*model.
 	if entry.snapshot == nil {
 		return nil, ErrSessionNotFound
 	}
-	if entry.refreshErr == model.ErrRefreshUncertain {
-		return nil, model.ErrRefreshUncertain
+	if entry.refreshErr == ErrRefreshUncertain {
+		return nil, ErrRefreshUncertain
 	}
 	return entry.snapshot.Clone()
 }
 
 // UpdatePDSNonce keeps the revision stable so an in-flight refresh can commit.
-func (s *MemorySessionStore) UpdatePDSNonce(ctx context.Context, sessionID string, expected *model.Session, nonce string) error {
+func (s *MemorySessionStore) UpdatePDSNonce(ctx context.Context, sessionID string, expected *Session, nonce string) error {
 	key := sessionKey(sessionID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -189,7 +189,7 @@ func (s *MemorySessionStore) Delete(ctx context.Context, sessionID string) error
 }
 
 // Refresh coordinates one in-flight rotation per ID without blocking Save or Delete.
-func (s *MemorySessionStore) Refresh(ctx context.Context, sessionID string, expected *model.Session, refresh RefreshFunc) error {
+func (s *MemorySessionStore) Refresh(ctx context.Context, sessionID string, expected *Session, refresh RefreshFunc) error {
 	if refresh == nil {
 		return errors.New("refresh session: callback is required")
 	}
@@ -246,11 +246,11 @@ func (s *MemorySessionStore) runRefresh(ctx context.Context, key [sha256.Size]by
 	// A disconnect must not discard a rotation the server already processed.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
-	var snapshot *model.Session
-	err := model.ErrRefreshUncertain
+	var snapshot *Session
+	err := ErrRefreshUncertain
 	defer func() {
 		if recover() != nil {
-			err = model.ErrRefreshUncertain
+			err = ErrRefreshUncertain
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -263,20 +263,20 @@ func (s *MemorySessionStore) runRefresh(ctx context.Context, key [sha256.Size]by
 }
 
 // Apply the outcome and the revision check under the same lock.
-func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, pending *sessionRefresh, next *model.Session, err error) error {
+func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, pending *sessionRefresh, next *Session, err error) error {
 	original := pending.original
 	entry := s.sessions[key]
 	if entry.snapshot == nil {
 		return ErrSessionNotFound
 	}
-	rejected := errors.Is(err, model.ErrInvalidGrant) || errors.Is(err, model.ErrTokenSubjectMismatch)
+	rejected := errors.Is(err, ErrInvalidGrant) || errors.Is(err, ErrTokenSubjectMismatch)
 	if rejected && entry.snapshot == original {
 		delete(s.sessions, key)
 		return err
 	}
 
-	var storageErr *model.StorageError
-	uncertain := errors.Is(err, model.ErrRefreshUncertain) || errors.As(err, &storageErr)
+	var storageErr *StorageError
+	uncertain := errors.Is(err, ErrRefreshUncertain) || errors.As(err, &storageErr)
 	if entry.snapshot != original {
 		// A concurrent Save can retain the token the server just consumed.
 		if !original.SameLogin(entry.snapshot) || entry.snapshot.RefreshToken != original.RefreshToken {
@@ -292,21 +292,21 @@ func (s *MemorySessionStore) finishRefresh(key [sha256.Size]byte, pending *sessi
 		// On a shared origin the token response already supplied the nonce.
 		if pending.pdsNonce != "" && !model.SameDPoPNonceOrigin(pds, token) {
 			if err := next.DPoPNonces().Set(pds, pending.pdsNonce); err != nil {
-				entry.refreshErr = model.ErrRefreshUncertain
+				entry.refreshErr = ErrRefreshUncertain
 				s.sessions[key] = entry
-				return &model.StorageError{Cause: err}
+				return &StorageError{Cause: err}
 			}
 		}
 		entry.snapshot = next
 	}
 	if uncertain {
-		entry.refreshErr = model.ErrRefreshUncertain
+		entry.refreshErr = ErrRefreshUncertain
 	}
 	s.sessions[key] = entry
 	return err
 }
 
-func (r *sessionRefresh) replace(ctx context.Context, refresh RefreshFunc) (*model.Session, error) {
+func (r *sessionRefresh) replace(ctx context.Context, refresh RefreshFunc) (*Session, error) {
 	current, err := r.original.Clone()
 	if err != nil {
 		return nil, err
@@ -317,7 +317,7 @@ func (r *sessionRefresh) replace(ctx context.Context, refresh RefreshFunc) (*mod
 	}
 	snapshot, err := next.Clone()
 	if err != nil {
-		return nil, &model.StorageError{Cause: err}
+		return nil, &StorageError{Cause: err}
 	}
 	return snapshot, nil
 }

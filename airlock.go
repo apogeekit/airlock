@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net"
 
-	"github.com/apogeekit/airlock/client"
-	"github.com/apogeekit/airlock/httpclient"
+	"github.com/apogeekit/airlock/internal/client"
+	"github.com/apogeekit/airlock/internal/httpclient"
 	"github.com/apogeekit/airlock/storage"
 )
 
@@ -17,7 +17,7 @@ type Client struct{ *oauthClient }
 type SignInClient struct{ *oauthClient }
 
 type oauthClient struct {
-	core     client.ATProtoOAuthClient
+	core     *client.Client
 	sessions storage.SessionStore
 	metadata []byte
 	scope    string

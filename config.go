@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/apogeekit/airlock/client"
-	"github.com/apogeekit/airlock/httpclient"
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock/internal/client"
+	"github.com/apogeekit/airlock/internal/httpclient"
+	"github.com/apogeekit/airlock/internal/model"
 	"github.com/apogeekit/airlock/storage"
 )
 
@@ -78,7 +78,7 @@ func newOAuthClient(config Config, network *httpclient.Client, resolver client.T
 	if config.RefreshBuffer != nil {
 		options = append(options, client.WithRefreshBuffer(*config.RefreshBuffer))
 	}
-	core, err := client.NewATProtoOAuthClient(network, resolver, options...)
+	core, err := client.New(network, resolver, options...)
 	if err != nil {
 		return nil, fmt.Errorf("airlock: %w", err)
 	}

@@ -3,7 +3,7 @@ package airlock
 import (
 	"context"
 
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock/storage"
 )
 
 // Account contains the verified identity and granted permissions. Use DID
@@ -15,7 +15,7 @@ type Account struct {
 	Scope  string `json:"scope"`
 }
 
-func accountFromSession(s *model.Session) Account {
+func accountFromSession(s *storage.Session) Account {
 	identity := s.AuthorizationContext.Identity
 	return Account{DID: identity.DID, Handle: identity.Handle.String(), PDS: identity.PDS, Scope: s.Scope}
 }
