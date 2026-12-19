@@ -1,0 +1,235 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"html/template"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/apogeekit/airlock/model"
+)
+
+const (
+	csrfCookie    = "__Host-airlock-csrf"
+	pendingCookie = "__Host-airlock-pending"
+	sessionCookie = "__Host-airlock-session"
+)
+
+type oauthClient interface {
+	StartAuthorization(context.Context, string, string, string) (string, error)
+	CompleteAuthorization(context.Context, string, string) (*model.Session, error)
+	Query(context.Context, string, string, url.Values) (json.RawMessage, error)
+	DeleteSession(context.Context, string) error
+}
+
+type sessionSaver interface {
+	Save(context.Context, string, *model.Session) error
+}
+
+type webApp struct {
+	oauth    oauthClient
+	sessions sessionSaver
+	metadata *model.ClientMetadata
+}
+
+var pages = template.Must(template.New("pages").Parse(`
+{{define "home"}}<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sign in with AT Protocol</title>
+<h1>Sign in with AT Protocol</h1>
+{{if .SignedIn}}
+<p><a href="/me">View your account</a></p>
+<form method="post" action="/logout">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<button>Sign out</button>
+</form>
+{{else}}
+<form method="post" action="/login">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Handle <input name="handle" placeholder="alice.bsky.social" required maxlength="253"></label>
+<button>Sign in</button>
+</form>
+{{end}}
+</html>{{end}}
+{{define "account"}}<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Your account</title>
+<h1>Your account</h1>
+<dl><dt>Handle</dt><dd>{{.Handle}}</dd><dt>DID</dt><dd>{{.DID}}</dd></dl>
+<p><a href="/">Home</a></p>
+</html>{{end}}
+`))
+
+func (a *webApp) routes() http.Handler {
+	mux := http.NewServeMux()
+	originProtection := http.NewCrossOriginProtection()
+	mux.HandleFunc("GET /{$}", a.home)
+	mux.HandleFunc("GET /oauth/client-metadata.json", a.clientMetadata)
+	mux.Handle("POST /login", originProtection.Handler(http.HandlerFunc(a.login)))
+	mux.HandleFunc("GET /oauth/callback", a.callback)
+	mux.HandleFunc("GET /me", a.me)
+	mux.Handle("POST /logout", originProtection.Handler(http.HandlerFunc(a.logout)))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func cookieValue(r *http.Request, name string) string {
+	cookie, err := r.Cookie(name)
+	if err != nil {
+		return ""
+	}
+	return cookie.Value
+}
+
+func setCookie(w http.ResponseWriter, name, value string, age int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: value, Path: "/", MaxAge: age,
+		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
+	token := cookieValue(r, csrfCookie)
+	if token == "" {
+		token = rand.Text()
+		setCookie(w, csrfCookie, token, 0)
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = pages.ExecuteTemplate(w, "home", struct {
+		CSRF     string
+		SignedIn bool
+	}{token, cookieValue(r, sessionCookie) != ""})
+}
+
+func (a *webApp) clientMetadata(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(a.metadata)
+}
+
+func checkForm(w http.ResponseWriter, r *http.Request) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 4096)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form.", http.StatusBadRequest)
+		return false
+	}
+	token := cookieValue(r, csrfCookie)
+	if token == "" || subtle.ConstantTimeCompare([]byte(token), []byte(r.PostForm.Get("csrf"))) != 1 {
+		http.Error(w, "Form expired. Open the home page and try again.", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func (a *webApp) login(w http.ResponseWriter, r *http.Request) {
+	if !checkForm(w, r) {
+		return
+	}
+	if cookieValue(r, sessionCookie) != "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	handle := strings.TrimSpace(r.PostForm.Get("handle"))
+	if handle == "" || len(handle) > 253 {
+		http.Error(w, "Enter a valid handle.", http.StatusBadRequest)
+		return
+	}
+	id := rand.Text()
+	redirect, err := a.oauth.StartAuthorization(r.Context(), handle, scope, id)
+	if err != nil {
+		http.Error(w, "Could not start sign-in. Check the handle and try again.", http.StatusBadRequest)
+		return
+	}
+	setCookie(w, pendingCookie, id, int((10 * time.Minute).Seconds()))
+	http.Redirect(w, r, redirect, http.StatusSeeOther)
+}
+
+func (a *webApp) callback(w http.ResponseWriter, r *http.Request) {
+	id := cookieValue(r, pendingCookie)
+	if id == "" || cookieValue(r, sessionCookie) != "" {
+		http.Error(w, "Start a new sign-in from the home page.", http.StatusBadRequest)
+		return
+	}
+	session, err := a.oauth.CompleteAuthorization(r.Context(), r.URL.RawQuery, id)
+	setCookie(w, pendingCookie, "", -1)
+	if err != nil {
+		http.Error(w, "Could not complete sign-in. Start again from the home page.", http.StatusBadRequest)
+		return
+	}
+	authID := rand.Text()
+	if err := a.sessions.Save(r.Context(), authID, session); err != nil {
+		http.Error(w, "Could not save your session.", http.StatusServiceUnavailable)
+		return
+	}
+	setCookie(w, sessionCookie, authID, 0)
+	setCookie(w, csrfCookie, rand.Text(), 0)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (a *webApp) me(w http.ResponseWriter, r *http.Request) {
+	id := cookieValue(r, sessionCookie)
+	if id == "" {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	result, err := a.oauth.Query(r.Context(), id, "com.atproto.server.getSession", nil)
+	if errors.Is(err, model.ErrRefreshUncertain) || errors.Is(err, model.ErrReauthenticationRequired) {
+		if err := a.deleteSession(r.Context(), id); err != nil {
+			http.Error(w, "Could not clear your session.", http.StatusServiceUnavailable)
+			return
+		}
+		setCookie(w, sessionCookie, "", -1)
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Could not load your account.", http.StatusBadGateway)
+		return
+	}
+	var account struct {
+		DID    string `json:"did"`
+		Handle string `json:"handle"`
+	}
+	if err := json.Unmarshal(result, &account); err != nil || account.DID == "" || account.Handle == "" {
+		http.Error(w, "The account response was incomplete.", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_ = pages.ExecuteTemplate(w, "account", account)
+}
+
+func (a *webApp) logout(w http.ResponseWriter, r *http.Request) {
+	if !checkForm(w, r) {
+		return
+	}
+	if id := cookieValue(r, sessionCookie); id != "" {
+		if err := a.deleteSession(r.Context(), id); err != nil {
+			http.Error(w, "Could not sign out. Try again.", http.StatusServiceUnavailable)
+			return
+		}
+	}
+	setCookie(w, sessionCookie, "", -1)
+	setCookie(w, pendingCookie, "", -1)
+	setCookie(w, csrfCookie, "", -1)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+func (a *webApp) deleteSession(ctx context.Context, id string) error {
+	err := a.oauth.DeleteSession(ctx, id)
+	if errors.Is(err, model.ErrReauthenticationRequired) {
+		return nil
+	}
+	return err
+}
