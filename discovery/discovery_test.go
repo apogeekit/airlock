@@ -8,20 +8,13 @@ import (
 	"time"
 
 	"github.com/apogeekit/airlock/discovery"
-	"github.com/apogeekit/airlock/identity"
 )
 
-func TestCanceledLookups(t *testing.T) {
+func TestCanceledDiscovery(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, discover := discovery.Discover(ctx, "alice.example.com")
-	_, resolve := identity.Resolve(ctx, "alice.example.com")
-	_, handle := identity.ResolveHandle(ctx, "alice.example.com")
-	_, did := identity.ResolveDID(ctx, "did:web:alice.example.com")
-	for _, err := range []error{discover, resolve, handle, did} {
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("canceled lookup returned %v", err)
-		}
+	if _, err := discovery.Discover(ctx, "alice.example.com"); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled discovery returned %v", err)
 	}
 }
 

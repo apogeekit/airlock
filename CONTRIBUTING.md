@@ -1,0 +1,48 @@
+# Contributing to Airlock
+
+Use Go 1.26 or later. The library and web example use the standard library.
+The race detector requires cgo and a supported C compiler.
+
+## Local checks
+
+Run these commands from the repository root. Use `gofmt` on the Go files
+you changed. The normal tests run without a live account or network access.
+
+```sh
+go test ./...
+go vet ./...
+go test -race ./...
+```
+
+For public API changes, add consumer-facing tests in `package airlock_test`
+or another external test package. Update the [web example](examples/web/),
+the [migration guide](docs/migration.md) and executable examples where relevant.
+Keep protocol helpers under `internal`.
+
+## Database and provider checks
+
+The PostgreSQL integration test lives in a separate module. Only that
+module brings in a PostgreSQL driver. Use a disposable PostgreSQL database
+and set `AIRLOCK_TEST_POSTGRES_DSN` to its connection string. The test
+creates and consumes pending logins in the migrated table.
+
+```sh
+psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/schema.sql
+(cd internal/integration/postgres && go test -race -count=1 ./...)
+```
+
+The CI database job starts PostgreSQL 17 and applies the same migration.
+See [interoperability checks](docs/interop.md) for live discovery and manual
+browser checks. Never use personal credentials in test fixtures.
+
+## Sending a change
+
+Explain the user-visible effect and any compatibility or deployment
+consequences. Include the checks you ran and call out any untested
+assumptions. For a bug fix, add a regression test that fails on the old
+behavior. Keep independent changes in focused commits.
+
+Do not attach secrets, callback URLs, tokens or raw request dumps. Use
+[the private security process](SECURITY.md) for suspected vulnerabilities.
+
+Maintainers can use the [release checklist](docs/release.md) to prepare a version.

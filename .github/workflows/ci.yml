@@ -52,7 +52,7 @@ jobs:
           cache: false
       - name: Test pending logins across database connections
         env:
-          AIRLOCK_TEST_POSTGRES_DSN: postgres://postgres:airlock-test@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres?sslmode=disable
+          AIRLOCK_TEST_POSTGRES_DSN: postgres://postgres:airlock-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
         run: |
           psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/schema.sql
           cd internal/integration/postgres

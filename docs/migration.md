@@ -1,0 +1,30 @@
+# Moving to the root package
+
+The root package replaces the earlier `client`, `model`, `commons` and
+`httpclient` imports. Their implementations now live under `internal`.
+The [first integration notes](workshop-18a.md) explain the changes.
+
+| Earlier code | Current equivalent |
+| --- | --- |
+| Extract public key bytes, construct metadata and supply client options | `airlock.New(airlock.Config{...})`. Supply the application signing key and both stores. |
+| Serialize the metadata object separately | Mount `oauth.MetadataHandler()` on the public metadata path. |
+| `StartAuthorization(ctx, handle, scope, browserID)` | `StartAuthorization(ctx, handle, browserID)` uses `Config.Scope`. |
+| `CompleteAuthorization(ctx, rawQuery, browserID)` followed by a manual save | `CompleteAuthorization(ctx, airlock.Callback{BrowserID: browserID, RawQuery: rawQuery})` returns a persisted login. Remove the manual save. |
+| Read the DID from a credential-bearing session | Read `login.Account.DID` or use `oauth.GetSession(ctx, login.SessionID)`. |
+| `model.Err…`, `model.StorageError` and `client.XRPCError` | Use the corresponding `airlock` errors. |
+| `ResolveHandle`, `ResolveDID` and `Discover` on the OAuth client | Use `identity.ResolveHandle`, `identity.ResolveDID`, `identity.Resolve` or `discovery.Discover` independently. |
+| `model.Session`, `model.AuthorizationTransaction` and `model.NewSessionCipher` in storage adapters | Use the same names in `storage`. Existing session cipher records retain their version and ID binding. |
+| `APP_ENV=development` or `APP_ENV=test` | Opt into `Config.AllowTestHandles` only when needed. HTTP endpoints remain disallowed. |
+
+`airlock.New` requires refresh coordination and atomic nonce writes.
+For sign-in without XRPC, use `airlock.NewSignIn` with a basic session store.
+
+Applications can define a narrow interface at the call site.
+
+```go
+type RecordReader interface {
+    Query(context.Context, string, string, url.Values) (json.RawMessage, error)
+}
+
+var _ RecordReader = (*airlock.Client)(nil)
+```

@@ -1,9 +1,11 @@
 package airlock_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -45,4 +47,30 @@ func ExampleLoginResult() {
 	// Output:
 	// did:web:alice.example.com
 	// LoginResult{redacted}
+}
+
+func ExampleClient_GetSession() {
+	// A fresh memory store simulates a restart that lost a previous login.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	oauth, err := airlock.New(airlock.Config{
+		BaseURL:    "https://app.example.com",
+		SigningKey: key,
+		Stores:     airlock.MemoryStores(),
+	})
+	if err != nil {
+		panic(err)
+	}
+	account, err := oauth.GetSession(context.Background(), "previous-session")
+	switch {
+	case errors.Is(err, airlock.ErrReauthenticationRequired):
+		fmt.Println("Sign in again")
+	case err != nil:
+		fmt.Println("Session unavailable")
+	default:
+		fmt.Println(account.DID)
+	}
+	// Output: Sign in again
 }
