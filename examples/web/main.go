@@ -6,19 +6,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"time"
 
-	"github.com/apogeekit/airlock/client"
-	"github.com/apogeekit/airlock/httpclient"
-	"github.com/apogeekit/airlock/model"
-	"github.com/apogeekit/airlock/storage"
+	"github.com/apogeekit/airlock"
 )
-
-const scope = "atproto"
 
 func main() {
 	if err := run(); err != nil {
@@ -38,27 +32,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	publicKey, err := key.PublicKey.Bytes()
-	if err != nil {
-		return errors.New("could not encode the signing key's public component")
-	}
-	metadata, err := model.NewClientMetadata(publicKey, model.ClientConfig{
-		BaseURL: origin, ClientName: "Airlock Web Example", Scope: scope,
+	oauth, err := airlock.New(airlock.Config{
+		BaseURL:    origin,
+		ClientName: "Airlock Web Example",
+		SigningKey: key,
+		Stores:     airlock.MemoryStores(),
 	})
-	if err != nil {
-		return errors.New("could not build Airlock client metadata")
-	}
-	sessions := storage.NewMemorySessionStore()
-	oauth, err := client.NewATProtoOAuthClient(
-		httpclient.NewHttpClient(nil),
-		net.DefaultResolver,
-		client.WithAuthorization(metadata, key, storage.NewMemoryTransactionStore()),
-		client.WithSessionStore(sessions),
-	)
 	if err != nil {
 		return errors.New("could not configure the Airlock client")
 	}
-	app := &webApp{oauth: oauth, sessions: sessions, metadata: metadata}
+	app := &webApp{oauth: oauth, metadata: oauth.MetadataHandler()}
 	server := &http.Server{
 		Addr:              "127.0.0.1:8787",
 		Handler:           app.routes(),

@@ -59,9 +59,20 @@ func (c *atProtoOAuthClient) consumeAuthorizationCallback(
 
 	transaction, err := c.transactionStore.Take(ctx, sessionID, callback.State)
 	if err != nil {
+		var backend *model.StorageError
+		if !errors.Is(err, model.ErrLoginNotFound) && !errors.Is(err, context.Canceled) &&
+			!errors.Is(err, context.DeadlineExceeded) && !errors.As(err, &backend) {
+			err = &model.StorageError{Cause: err}
+		}
 		return nil, fmt.Errorf("authorization callback: take transaction: %w", err)
 	}
 	if transaction == nil || transaction.IsExpired(time.Now()) || transaction.State != callback.State {
+		return nil, model.ErrLoginNotFound
+	}
+	// A shared store may serve several deployments. Only the initiating
+	// client may redeem a code, even if two clients share a signing key.
+	if c.metadata != nil && (transaction.ClientID != c.metadata.ClientID ||
+		transaction.RedirectURI != c.metadata.RedirectURIs[0]) {
 		return nil, model.ErrLoginNotFound
 	}
 

@@ -10,28 +10,25 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock"
 )
 
 type fakeOAuth struct {
-	handle, scope, pendingID, callbackID, rawQuery string
-	savedID, queryID, nsid, deletedID              string
-	callbackErr, queryErr                          error
+	handle, pendingID, callbackID, rawQuery string
+	queryID, nsid, deletedID                string
+	callbackErr, queryErr                   error
 }
 
-func (f *fakeOAuth) StartAuthorization(_ context.Context, handle, scope, id string) (string, error) {
-	f.handle, f.scope, f.pendingID = handle, scope, id
+const authenticatedID = "fresh-authenticated-session"
+
+func (f *fakeOAuth) StartAuthorization(_ context.Context, handle, id string) (string, error) {
+	f.handle, f.pendingID = handle, id
 	return "https://authorization.example/authorize", nil
 }
 
-func (f *fakeOAuth) CompleteAuthorization(_ context.Context, rawQuery, id string) (*model.Session, error) {
-	f.callbackID, f.rawQuery = id, rawQuery
-	return &model.Session{}, f.callbackErr
-}
-
-func (f *fakeOAuth) Save(_ context.Context, id string, _ *model.Session) error {
-	f.savedID = id
-	return nil
+func (f *fakeOAuth) CompleteAuthorization(_ context.Context, callback airlock.Callback) (*airlock.LoginResult, error) {
+	f.callbackID, f.rawQuery = callback.BrowserID, callback.RawQuery
+	return &airlock.LoginResult{SessionID: authenticatedID}, f.callbackErr
 }
 
 func (f *fakeOAuth) Query(_ context.Context, id, nsid string, _ url.Values) (json.RawMessage, error) {
@@ -75,12 +72,15 @@ func responseCookie(t *testing.T, w *httptest.ResponseRecorder, name string) *ht
 
 func TestSignInAccountAndLogout(t *testing.T) {
 	fake := &fakeOAuth{}
-	metadata := &model.ClientMetadata{ClientID: "https://app.example/oauth/client-metadata.json", Scope: "atproto"}
-	handler := (&webApp{oauth: fake, sessions: fake, metadata: metadata}).routes()
+	metadata := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"client_id":"https://app.example/oauth/client-metadata.json","scope":"atproto"}`))
+	})
+	handler := (&webApp{oauth: fake, metadata: metadata}).routes()
 	w := testRequest(t, handler, "GET", "/oauth/client-metadata.json", nil)
-	var published model.ClientMetadata
-	if err := json.Unmarshal(w.Body.Bytes(), &published); err != nil || published.ClientID != metadata.ClientID || published.Scope != "atproto" {
-		t.Fatalf("published metadata mismatch: %s", w.Body.String())
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json" ||
+		!strings.Contains(w.Body.String(), "https://app.example/oauth/client-metadata.json") {
+		t.Fatalf("metadata handler was not mounted: %s", w.Body.String())
 	}
 	w = testRequest(t, handler, "GET", "/", nil)
 	csrf := responseCookie(t, w, csrfCookie)
@@ -89,7 +89,7 @@ func TestSignInAccountAndLogout(t *testing.T) {
 	}
 	w = testRequest(t, handler, "POST", "/login", url.Values{"handle": {"alice.bsky.social"}, "csrf": {csrf.Value}}, csrf)
 	pending := responseCookie(t, w, pendingCookie)
-	if w.Code != http.StatusSeeOther || fake.handle != "alice.bsky.social" || fake.scope != "atproto" ||
+	if w.Code != http.StatusSeeOther || fake.handle != "alice.bsky.social" ||
 		w.Header().Get("Location") != "https://authorization.example/authorize" ||
 		pending.Value == "" || pending.Value != fake.pendingID {
 		t.Fatal("login did not establish a pending browser session")
@@ -100,7 +100,7 @@ func TestSignInAccountAndLogout(t *testing.T) {
 	csrf = responseCookie(t, w, csrfCookie)
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/" ||
 		fake.callbackID != pending.Value || fake.rawQuery != raw ||
-		auth.Value == "" || auth.Value == pending.Value || auth.Value != fake.savedID ||
+		auth.Value == "" || auth.Value == pending.Value || auth.Value != authenticatedID ||
 		responseCookie(t, w, pendingCookie).MaxAge >= 0 {
 		t.Fatal("callback did not save a fresh authenticated session")
 	}
@@ -120,8 +120,8 @@ func TestSignInAccountAndLogout(t *testing.T) {
 }
 
 func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
-	fake := &fakeOAuth{callbackErr: errors.New("secret callback"), queryErr: model.ErrReauthenticationRequired}
-	handler := (&webApp{oauth: fake, sessions: fake}).routes()
+	fake := &fakeOAuth{callbackErr: errors.New("secret callback"), queryErr: airlock.ErrReauthenticationRequired}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
 	for _, path := range []string{"/login", "/logout"} {
 		w := testRequest(t, handler, "POST", path+"?csrf=abc", url.Values{"handle": {"alice.bsky.social"}}, &http.Cookie{Name: csrfCookie, Value: "abc"})
 		if w.Code != http.StatusForbidden {
@@ -129,8 +129,7 @@ func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 		}
 	}
 	w := testRequest(t, handler, "GET", "/oauth/callback?code=secret", nil, &http.Cookie{Name: pendingCookie, Value: "pending"})
-	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "secret") || fake.savedID != "" ||
-		w.Header().Get("Referrer-Policy") != "no-referrer" {
+	if w.Code != http.StatusBadRequest || strings.Contains(w.Body.String(), "secret") || w.Header().Get("Referrer-Policy") != "no-referrer" {
 		t.Fatal("failed callback exposed details or created a session")
 	}
 	w = testRequest(t, handler, "GET", "/me", nil, &http.Cookie{Name: sessionCookie, Value: "expired"})
@@ -142,7 +141,7 @@ func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 
 func TestRejectsCrossOriginPosts(t *testing.T) {
 	fake := &fakeOAuth{}
-	handler := (&webApp{oauth: fake, sessions: fake}).routes()
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
 	for _, path := range []string{"/login", "/logout"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "https://app.example"+path, strings.NewReader("csrf=abc&handle=alice.example"))
@@ -152,6 +151,21 @@ func TestRejectsCrossOriginPosts(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s accepted a cross-origin request with a matching CSRF token", path)
+		}
+	}
+}
+
+func TestCallbackStorageFailure(t *testing.T) {
+	fake := &fakeOAuth{callbackErr: &airlock.StorageError{Cause: errors.New("secret storage details")}}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	w := testRequest(t, handler, "GET", "/oauth/callback?code=secret", nil, &http.Cookie{Name: pendingCookie, Value: "pending"})
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "secret") ||
+		responseCookie(t, w, pendingCookie).MaxAge >= 0 {
+		t.Fatal("callback did not clear the pending cookie and report a generic persistence failure")
+	}
+	for _, cookie := range w.Result().Cookies() {
+		if cookie.Name == sessionCookie {
+			t.Fatal("callback issued an authenticated cookie after a persistence failure")
 		}
 	}
 }

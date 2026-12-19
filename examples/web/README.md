@@ -39,8 +39,10 @@ continues to advertise the same key.
 ## Session behavior
 
 The browser keeps opaque IDs in secure, HTTP-only cookies. Pending logins
-expire after ten minutes. Each successful sign-in gets a fresh authenticated
-ID, and Airlock keeps the tokens and DPoP keys in memory. Use a single app
+expire after ten minutes. Airlock saves each authenticated session under a
+fresh ID and keeps its tokens and DPoP keys in memory. The callback puts
+that ID in the session cookie and redirects to the home page. Open the
+account link to make the authenticated XRPC request. Use a single app
 process while trying the example. A restart clears pending logins and sessions.
 Closing the browser can discard its session cookie while the server still holds
 the session in memory. Signing out removes the app's server-side session.

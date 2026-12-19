@@ -34,3 +34,15 @@ func ExampleNew() {
 	fmt.Println(w.Code, w.Header().Get("Content-Type"))
 	// Output: 200 application/json
 }
+
+func ExampleLoginResult() {
+	login := airlock.LoginResult{
+		SessionID: "opaque-session-id",
+		Account:   airlock.Account{DID: "did:web:alice.example.com", Scope: "atproto"},
+	}
+	fmt.Println(login.Account.DID)
+	fmt.Println(login)
+	// Output:
+	// did:web:alice.example.com
+	// LoginResult{redacted}
+}

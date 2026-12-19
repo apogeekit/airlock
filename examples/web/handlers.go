@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/apogeekit/airlock/model"
+	"github.com/apogeekit/airlock"
 )
 
 const (
@@ -22,20 +22,15 @@ const (
 )
 
 type oauthClient interface {
-	StartAuthorization(context.Context, string, string, string) (string, error)
-	CompleteAuthorization(context.Context, string, string) (*model.Session, error)
+	StartAuthorization(context.Context, string, string) (string, error)
+	CompleteAuthorization(context.Context, airlock.Callback) (*airlock.LoginResult, error)
 	Query(context.Context, string, string, url.Values) (json.RawMessage, error)
 	DeleteSession(context.Context, string) error
 }
 
-type sessionSaver interface {
-	Save(context.Context, string, *model.Session) error
-}
-
 type webApp struct {
 	oauth    oauthClient
-	sessions sessionSaver
-	metadata *model.ClientMetadata
+	metadata http.Handler
 }
 
 var pages = template.Must(template.New("pages").Parse(`
@@ -72,7 +67,7 @@ func (a *webApp) routes() http.Handler {
 	mux := http.NewServeMux()
 	originProtection := http.NewCrossOriginProtection()
 	mux.HandleFunc("GET /{$}", a.home)
-	mux.HandleFunc("GET /oauth/client-metadata.json", a.clientMetadata)
+	mux.Handle("GET /oauth/client-metadata.json", a.metadata)
 	mux.Handle("POST /login", originProtection.Handler(http.HandlerFunc(a.login)))
 	mux.HandleFunc("GET /oauth/callback", a.callback)
 	mux.HandleFunc("GET /me", a.me)
@@ -114,11 +109,6 @@ func (a *webApp) home(w http.ResponseWriter, r *http.Request) {
 	}{token, cookieValue(r, sessionCookie) != ""})
 }
 
-func (a *webApp) clientMetadata(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(a.metadata)
-}
-
 func checkForm(w http.ResponseWriter, r *http.Request) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
 	if err := r.ParseForm(); err != nil {
@@ -147,7 +137,7 @@ func (a *webApp) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := rand.Text()
-	redirect, err := a.oauth.StartAuthorization(r.Context(), handle, scope, id)
+	redirect, err := a.oauth.StartAuthorization(r.Context(), handle, id)
 	if err != nil {
 		http.Error(w, "Could not start sign-in. Check the handle and try again.", http.StatusBadRequest)
 		return
@@ -162,18 +152,21 @@ func (a *webApp) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Start a new sign-in from the home page.", http.StatusBadRequest)
 		return
 	}
-	session, err := a.oauth.CompleteAuthorization(r.Context(), r.URL.RawQuery, id)
+	login, err := a.oauth.CompleteAuthorization(r.Context(), airlock.Callback{
+		BrowserID: id,
+		RawQuery:  r.URL.RawQuery,
+	})
 	setCookie(w, pendingCookie, "", -1)
+	var storageErr *airlock.StorageError
+	if errors.As(err, &storageErr) {
+		http.Error(w, "Could not save your session. Start again from the home page.", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil {
 		http.Error(w, "Could not complete sign-in. Start again from the home page.", http.StatusBadRequest)
 		return
 	}
-	authID := rand.Text()
-	if err := a.sessions.Save(r.Context(), authID, session); err != nil {
-		http.Error(w, "Could not save your session.", http.StatusServiceUnavailable)
-		return
-	}
-	setCookie(w, sessionCookie, authID, 0)
+	setCookie(w, sessionCookie, login.SessionID, 0)
 	setCookie(w, csrfCookie, rand.Text(), 0)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
@@ -185,7 +178,7 @@ func (a *webApp) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := a.oauth.Query(r.Context(), id, "com.atproto.server.getSession", nil)
-	if errors.Is(err, model.ErrRefreshUncertain) || errors.Is(err, model.ErrReauthenticationRequired) {
+	if errors.Is(err, airlock.ErrRefreshUncertain) || errors.Is(err, airlock.ErrReauthenticationRequired) {
 		if err := a.deleteSession(r.Context(), id); err != nil {
 			http.Error(w, "Could not clear your session.", http.StatusServiceUnavailable)
 			return
@@ -228,7 +221,7 @@ func (a *webApp) logout(w http.ResponseWriter, r *http.Request) {
 
 func (a *webApp) deleteSession(ctx context.Context, id string) error {
 	err := a.oauth.DeleteSession(ctx, id)
-	if errors.Is(err, model.ErrReauthenticationRequired) {
+	if errors.Is(err, airlock.ErrReauthenticationRequired) {
 		return nil
 	}
 	return err
