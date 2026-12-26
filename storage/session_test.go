@@ -14,50 +14,13 @@ import (
 	"time"
 
 	"github.com/apogeekit/airlock/internal/model"
+	"github.com/apogeekit/airlock/internal/testsession"
 )
-
-func authenticatedSession(t *testing.T) *model.Session {
-	t.Helper()
-	handle, err := model.NewHandle("alice.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth := &model.AuthorizationContext{
-		Identity: model.Identity{Handle: handle, DID: "did:web:alice.example.com", PDS: "https://pds.example"},
-		AuthorizationServer: model.AuthorizationServerMetadata{
-			Issuer:                        "https://auth.example",
-			TokenEndpoint:                 "https://auth.example/token",
-			ScopesSupported:               []string{"atproto"},
-			RequireRequestURIRegistration: new(true),
-		},
-	}
-	client := &model.ClientMetadata{
-		ClientID:     "https://app.example/oauth/client-metadata.json",
-		RedirectURIs: []string{"https://app.example/oauth/callback"},
-		Scope:        "atproto",
-		JWKS:         model.JWKS{Keys: []model.JWK{{Kid: "client-key"}}},
-	}
-	tx, err := model.NewAuthorizationTransaction(auth, client, client.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.DPoPNonces().Set(auth.AuthorizationServer.TokenEndpoint, "token-nonce"); err != nil {
-		t.Fatal(err)
-	}
-	session, err := model.NewSession(tx, &model.TokenResponse{
-		AccessToken: "private-access", RefreshToken: "private-refresh", TokenType: "DPoP",
-		ExpiresIn: new(int64(3600)), Scope: "atproto", Subject: auth.Identity.DID,
-	}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return session
-}
 
 func TestMemorySessionStoreLifecycle(t *testing.T) {
 	var store SessionStore = NewMemorySessionStore()
 	ctx := t.Context()
-	phone, laptop := authenticatedSession(t), authenticatedSession(t)
+	phone, laptop := testsession.New(t), testsession.New(t)
 	phone.AccessTokenExpiresAt = time.Now().Add(-time.Hour)
 	laptop.RefreshToken, laptop.AccessTokenExpiresAt = "", time.Time{}
 	for id, session := range map[string]*model.Session{"phone": phone, "laptop": laptop} {
@@ -108,7 +71,7 @@ func TestMemorySessionStoreIsolation(t *testing.T) {
 	var app struct{ sessions MemorySessionStore }
 	store := &app.sessions
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := testsession.New(t)
 	key, err := session.DPoPKey().Bytes()
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +115,7 @@ func TestMemorySessionStoreIsolation(t *testing.T) {
 func TestMemorySessionStoreInvalidInput(t *testing.T) {
 	var store MemorySessionStore
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := testsession.New(t)
 	for _, id := range []string{"", "  "} {
 		if err := store.Save(ctx, id, session); err == nil {
 			t.Error("Save accepted a blank ID")
@@ -199,7 +162,7 @@ func TestMemorySessionStoreInvalidInput(t *testing.T) {
 func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
 	var store MemorySessionStore
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := testsession.New(t)
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
@@ -230,7 +193,7 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		store := NewMemorySessionStore()
-		original := authenticatedSession(t)
+		original := testsession.New(t)
 		if err := store.Save(ctx, "id", original); err != nil {
 			t.Fatal(err)
 		}
@@ -243,7 +206,7 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 			})
 		}()
 		synctest.Wait()
-		replacement := authenticatedSession(t)
+		replacement := testsession.New(t)
 		replacement.RefreshToken = "replacement"
 		if err := store.Save(ctx, "id", replacement); err != nil {
 			t.Fatal(err)
@@ -284,7 +247,7 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 	ctx := t.Context()
 	store := NewMemorySessionStore()
-	original := authenticatedSession(t)
+	original := testsession.New(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +287,7 @@ func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 func TestMemorySessionStoreSaveRejectsCredentialChanges(t *testing.T) {
 	ctx := t.Context()
 	store := NewMemorySessionStore()
-	session := authenticatedSession(t)
+	session := testsession.New(t)
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
@@ -352,14 +315,14 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 		t.Error("unexpected refresh callback")
 		return nil, nil
 	}
-	session := authenticatedSession(t)
+	session := testsession.New(t)
 	if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("missing session: %v", err)
 	}
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Refresh(ctx, "id", authenticatedSession(t), never); !errors.Is(err, ErrSessionChanged) {
+	if err := store.Refresh(ctx, "id", testsession.New(t), never); !errors.Is(err, ErrSessionChanged) {
 		t.Errorf("a stale login was able to start a refresh: %v", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -383,7 +346,7 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			session := authenticatedSession(t)
+			session := testsession.New(t)
 			if err := store.Save(ctx, "id", session); err != nil {
 				t.Fatal(err)
 			}
@@ -414,7 +377,7 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 	ctx := t.Context()
 	var store PDSNonceStore = NewMemorySessionStore()
-	original := authenticatedSession(t)
+	original := testsession.New(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +394,7 @@ func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 	}
 	changed := *original
 	changed.AuthorizationContext.Identity.PDS = "https://other.example"
-	for _, expected := range []*model.Session{nil, &changed, authenticatedSession(t)} {
+	for _, expected := range []*model.Session{nil, &changed, testsession.New(t)} {
 		if err := store.UpdatePDSNonce(ctx, "id", expected, "wrong"); !errors.Is(err, ErrSessionChanged) {
 			t.Errorf("changed login: %v", err)
 		}
@@ -461,7 +424,7 @@ func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 func TestUpdatePDSNonceDuringAndAfterRotation(t *testing.T) {
 	ctx := t.Context()
 	store := NewMemorySessionStore()
-	original := authenticatedSession(t)
+	original := testsession.New(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +469,7 @@ func TestUpdatePDSNonceDuringAndAfterRotation(t *testing.T) {
 func TestRefreshKeepsTokenNonceOnSharedOrigin(t *testing.T) {
 	ctx := t.Context()
 	store := NewMemorySessionStore()
-	s := authenticatedSession(t)
+	s := testsession.New(t)
 	s.AuthorizationContext.Identity.PDS = "https://AUTH.example:0443"
 	if err := store.Save(ctx, "id", s); err != nil {
 		t.Fatal(err)
