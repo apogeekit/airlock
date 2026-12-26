@@ -11,15 +11,15 @@ JSON XRPC for Go 1.26 web applications.
   Keep credentials out of application handlers.
 - Resolve identities and discover providers independently through `identity`
   and `discovery`.
-- Persist pending logins with `storage.TransactionCipher` or the PostgreSQL
-  adapter. Use `storage.SessionCipher` for encrypted authenticated sessions.
+- Share pending logins and authenticated sessions with independent
+  [PostgreSQL stores](docs/storage.md#optional-postgresql-stores) or use
+  `storage.TransactionCipher` and `storage.SessionCipher` in custom adapters.
 - Choose `NewSignIn` for limited stores. Full clients check refresh and nonce
   support during initialization. Network policy is independent of `APP_ENV`
   and `http.DefaultTransport`.
 
 This changes the pre-release import paths and method signatures. Follow
 [the migration guide](docs/migration.md) and [deployment checklist](docs/deployment.md).
-The supplied PostgreSQL store handles pending logins only.
 
 [Interoperability checks](docs/interop.md) cover live discovery and a local
 reference-PDS sign-in, refresh, authenticated account request and logout.

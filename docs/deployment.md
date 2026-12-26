@@ -27,12 +27,11 @@ identity. A successful callback saves to a shared authenticated session
 store. Server C must be able to load the session by its opaque ID, refresh
 under distributed coordination and persist a nonce without undoing logout.
 
-The PostgreSQL adapter handles the A-to-B step. You must supply a shared
-authenticated session backend for C. Sticky routing alone loses logins on
-restart. The [cross-instance test](../deployment_test.go) checks the
-client contract using independently constructed ciphers. The
-[database test](../internal/integration/postgres/transaction_test.go)
-exercises atomic transaction claims on real PostgreSQL.
+Use the [PostgreSQL stores](storage.md#optional-postgresql-stores) or
+supply your own shared backends. Sticky routing alone loses logins on
+restart. The [database tests](../internal/integration/postgres/) exercise
+single-use callbacks, refresh coordination, nonce writes and logout
+across independent PostgreSQL pools.
 
 ## Rotating keys
 
@@ -46,8 +45,12 @@ exercises atomic transaction claims on real PostgreSQL.
   key per store. Pause new starts for the pending window, clear remaining
   records, then restart all writers and readers on the new key. A custom
   store may instead retain old read keys with explicit key versions.
-- **Session encryption key.** Track the key version for each record. Write
-  new records with the new key. On an authenticated session read, open with
+- **Session encryption key.** The PostgreSQL session store also uses one
+  key. Count nonce writes and rotations toward the limit of 2^32 seals per
+  key. Before reaching it, pause writers, drain rotations, invalidate old
+  sessions and restart all instances with the replacement key. For gradual
+  rotation, use a custom adapter that tracks key versions. Write new records
+  with the new key. On an authenticated session read, open with
   the old key and reseal with the new one under a revision check. A digest
   index alone does not recover the session ID needed to open idle records.
   Retire or invalidate untouched sessions before removing old keys.

@@ -19,6 +19,13 @@ The [first integration notes](workshop-18a.md) explain the changes.
 `airlock.New` requires refresh coordination and atomic nonce writes.
 For sign-in without XRPC, use `airlock.NewSignIn` with a basic session store.
 
+Existing stores and pending-login tables require no changes. To opt into
+`postgres.NewSessionStore`, apply [sessions.sql](../storage/postgres/sessions.sql)
+once and supply a separate session key. The [setup example](storage.md#optional-postgresql-stores)
+uses both adapters. The new table starts empty. When changing backends,
+drain in-flight refreshes and require a new login unless you migrate the
+current records and reservation state safely.
+
 Applications can define a narrow interface at the call site.
 
 ```go

@@ -1,4 +1,5 @@
-// Package postgres provides an optional PostgreSQL store for pending OAuth logins.
+// Package postgres provides optional PostgreSQL stores for pending OAuth
+// logins and authenticated sessions.
 package postgres
 
 import (

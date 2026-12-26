@@ -11,13 +11,12 @@ Airlock keeps OAuth credentials on the server.
   authorization code exchange and refresh token rotation.
 - Authenticated JSON XRPC queries and procedures with DPoP nonce handling.
 - In-memory stores for development, encrypted records for durable storage
-  and a PostgreSQL adapter for pending logins.
+  and optional PostgreSQL stores for pending logins and OAuth sessions.
 
 This is a pre-release API. The web app requires a public HTTPS hostname.
-Public or native clients, direct DID or issuer login, remote grant revocation,
-binary XRPC and a built-in distributed authenticated session store are outside
-this release. See [protocol support](docs/architecture.md) and
-[interoperability checks](docs/interop.md). The [changelog](CHANGELOG.md)
+Public or native clients, direct DID or issuer login, remote grant revocation
+and binary XRPC are outside this release. See [protocol support](docs/architecture.md)
+and [interoperability checks](docs/interop.md). The [changelog](CHANGELOG.md)
 summarizes the release candidate.
 
 ## Installation
@@ -120,8 +119,9 @@ DID as the account link. Retain the opaque OAuth session ID only while the
 app needs authorized access. Handles can change, and one DID can have many
 sessions. Airlock manages pending transactions, keys, tokens and refreshes.
 
-`MemoryStores()` loses all state on restart. For production, read the
-[storage contracts and PostgreSQL setup](docs/storage.md).
+`MemoryStores()` loses all state on restart. For shared storage, plug in
+your own adapters or use either [PostgreSQL store](docs/storage.md#optional-postgresql-stores)
+with your existing connection pool.
 
 ## Error handling
 
