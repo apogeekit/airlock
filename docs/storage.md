@@ -130,11 +130,13 @@ func newSessions(db *sql.DB, previousKey, currentKey []byte) (*postgres.SessionS
 | `expires_at` | Absolute login deadline, or `NULL` when `MaxAge` is zero. |
 
 `MaxAge` applies only to new or replacement logins. Supply a non-negative
-duration in whole microseconds. Refresh and re-encryption preserve the
-original deadline. Once it passes, the store returns
-`storage.ErrSessionNotFound` and the client requires a new login, even if
-the provider would still accept the credentials. An expired ID stays
-retired. Airlock generates a fresh ID for each successful login.
+duration in whole microseconds and
+[coordinate the rollout across writers](migration.md#enabling-a-session-lifetime).
+Refresh and re-encryption preserve the original deadline. Once it passes,
+the store returns `storage.ErrSessionNotFound` and the client requires a
+new login, even if the provider would still accept the credentials. An
+expired ID stays retired. Airlock generates a fresh ID for each successful
+login.
 
 Schedule the optional cleanup statement in [sessions.sql](../storage/postgres/sessions.sql)
 to erase expired ciphertext. It retains the digest and metadata so a delayed

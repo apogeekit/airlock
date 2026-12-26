@@ -177,6 +177,35 @@ func TestConcurrentKeyUpgradeAndNonce(t *testing.T) {
 	}
 }
 
+func TestSessionLifetimeRollout(t *testing.T) {
+	ctx := t.Context()
+	s := newSessions(t)
+	limited := configured(t, map[int32][]byte{1: s.key}, 1, time.Hour)
+
+	// A writer with the default MaxAge completes a login during rollout.
+	original := s.save(t)
+	err := limited.Refresh(ctx, s.id, original, func(_ context.Context, next *storage.Session) (*storage.Session, error) {
+		next.RefreshToken = "rotated"
+		return next, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.b.Get(ctx, s.id); err != nil || got.RefreshToken != "rotated" {
+		t.Fatalf("refresh did not persist the rotated token: %v", err)
+	}
+	if s.metadata(t).expires.Valid {
+		t.Fatal("refresh retroactively imposed a deadline")
+	}
+
+	if err := limited.Save(ctx, s.id, s.login(t)); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.metadata(t); !m.expires.Valid || m.expires.Time.Sub(m.created) != time.Hour {
+		t.Fatal("replacement login did not adopt the new lifetime")
+	}
+}
+
 func TestAbsoluteExpiry(t *testing.T) {
 	ctx := t.Context()
 	s := newSessions(t)
