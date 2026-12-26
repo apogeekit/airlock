@@ -194,3 +194,10 @@ func TestMemoryTransactionStoreConcurrentSaveAndTake(t *testing.T) {
 		t.Errorf("successful saves = %d, takes = %d, want one of each", saves.Load(), takes.Load())
 	}
 }
+
+// PendingRefreshCount lets external tests check that refresh reservations are released.
+func PendingRefreshCount(s *MemorySessionStore) int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return len(s.refreshing)
+}

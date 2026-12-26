@@ -1,4 +1,4 @@
-package storage
+package storage_test
 
 import (
 	"bytes"
@@ -13,59 +13,22 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/apogeekit/airlock/internal/model"
+	"github.com/apogeekit/airlock/fixtures"
+	"github.com/apogeekit/airlock/storage"
 )
 
-func authenticatedSession(t *testing.T) *model.Session {
-	t.Helper()
-	handle, err := model.NewHandle("alice.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
-	auth := &model.AuthorizationContext{
-		Identity: model.Identity{Handle: handle, DID: "did:web:alice.example.com", PDS: "https://pds.example"},
-		AuthorizationServer: model.AuthorizationServerMetadata{
-			Issuer:                        "https://auth.example",
-			TokenEndpoint:                 "https://auth.example/token",
-			ScopesSupported:               []string{"atproto"},
-			RequireRequestURIRegistration: new(true),
-		},
-	}
-	client := &model.ClientMetadata{
-		ClientID:     "https://app.example/oauth/client-metadata.json",
-		RedirectURIs: []string{"https://app.example/oauth/callback"},
-		Scope:        "atproto",
-		JWKS:         model.JWKS{Keys: []model.JWK{{Kid: "client-key"}}},
-	}
-	tx, err := model.NewAuthorizationTransaction(auth, client, client.Scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.DPoPNonces().Set(auth.AuthorizationServer.TokenEndpoint, "token-nonce"); err != nil {
-		t.Fatal(err)
-	}
-	session, err := model.NewSession(tx, &model.TokenResponse{
-		AccessToken: "private-access", RefreshToken: "private-refresh", TokenType: "DPoP",
-		ExpiresIn: new(int64(3600)), Scope: "atproto", Subject: auth.Identity.DID,
-	}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return session
-}
-
 func TestMemorySessionStoreLifecycle(t *testing.T) {
-	var store SessionStore = NewMemorySessionStore()
+	var store storage.SessionStore = storage.NewMemorySessionStore()
 	ctx := t.Context()
-	phone, laptop := authenticatedSession(t), authenticatedSession(t)
+	phone, laptop := fixtures.NewSession(t), fixtures.NewSession(t)
 	phone.AccessTokenExpiresAt = time.Now().Add(-time.Hour)
 	laptop.RefreshToken, laptop.AccessTokenExpiresAt = "", time.Time{}
-	for id, session := range map[string]*model.Session{"phone": phone, "laptop": laptop} {
+	for id, session := range map[string]*storage.Session{"phone": phone, "laptop": laptop} {
 		if err := store.Save(ctx, id, session); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, err := store.Get(ctx, phone.AuthorizationContext.Identity.DID); got != nil || !errors.Is(err, ErrSessionNotFound) {
+	if got, err := store.Get(ctx, phone.AuthorizationContext.Identity.DID); got != nil || !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Error("session was retrievable by DID")
 	}
 
@@ -91,10 +54,10 @@ func TestMemorySessionStoreLifecycle(t *testing.T) {
 	if err := store.Delete(ctx, "phone"); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.Get(ctx, "phone"); got != nil || !errors.Is(err, ErrSessionNotFound) {
+	if got, err := store.Get(ctx, "phone"); got != nil || !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Error("expected ErrSessionNotFound after deletion")
 	}
-	if err := store.Delete(ctx, "phone"); !errors.Is(err, ErrSessionNotFound) {
+	if err := store.Delete(ctx, "phone"); !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Errorf("second Delete: %v, want ErrSessionNotFound", err)
 	}
 	other, err := store.Get(ctx, "laptop")
@@ -105,10 +68,10 @@ func TestMemorySessionStoreLifecycle(t *testing.T) {
 }
 
 func TestMemorySessionStoreIsolation(t *testing.T) {
-	var app struct{ sessions MemorySessionStore }
+	var app struct{ sessions storage.MemorySessionStore }
 	store := &app.sessions
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := fixtures.NewSession(t)
 	key, err := session.DPoPKey().Bytes()
 	if err != nil {
 		t.Fatal(err)
@@ -150,9 +113,9 @@ func TestMemorySessionStoreIsolation(t *testing.T) {
 }
 
 func TestMemorySessionStoreInvalidInput(t *testing.T) {
-	var store MemorySessionStore
+	var store storage.MemorySessionStore
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := fixtures.NewSession(t)
 	for _, id := range []string{"", "  "} {
 		if err := store.Save(ctx, id, session); err == nil {
 			t.Error("Save accepted a blank ID")
@@ -168,7 +131,7 @@ func TestMemorySessionStoreInvalidInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var redacted model.Session
+	var redacted storage.Session
 	if err := json.Unmarshal(data, &redacted); err != nil {
 		t.Fatal(err)
 	}
@@ -197,9 +160,9 @@ func TestMemorySessionStoreInvalidInput(t *testing.T) {
 }
 
 func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
-	var store MemorySessionStore
+	var store storage.MemorySessionStore
 	ctx := t.Context()
-	session := authenticatedSession(t)
+	session := fixtures.NewSession(t)
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Go(func() {
@@ -215,10 +178,10 @@ func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
 					t.Error("inconsistent session snapshot")
 				}
 				got.AuthorizationContext.AuthorizationServer.ScopesSupported[0] = "changed"
-			} else if !errors.Is(err, ErrSessionNotFound) {
+			} else if !errors.Is(err, storage.ErrSessionNotFound) {
 				t.Error(err)
 			}
-			if err := store.Delete(ctx, "shared"); err != nil && !errors.Is(err, ErrSessionNotFound) {
+			if err := store.Delete(ctx, "shared"); err != nil && !errors.Is(err, storage.ErrSessionNotFound) {
 				t.Error(err)
 			}
 		})
@@ -229,29 +192,29 @@ func TestMemorySessionStoreConcurrentAccess(t *testing.T) {
 func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		store := NewMemorySessionStore()
-		original := authenticatedSession(t)
+		store := storage.NewMemorySessionStore()
+		original := fixtures.NewSession(t)
 		if err := store.Save(ctx, "id", original); err != nil {
 			t.Fatal(err)
 		}
 		release := make(chan struct{})
 		first := make(chan error, 1)
 		go func() {
-			first <- store.Refresh(ctx, "id", original, func(context.Context, *model.Session) (*model.Session, error) {
+			first <- store.Refresh(ctx, "id", original, func(context.Context, *storage.Session) (*storage.Session, error) {
 				<-release
 				return nil, errors.New("old grant failed")
 			})
 		}()
 		synctest.Wait()
-		replacement := authenticatedSession(t)
+		replacement := fixtures.NewSession(t)
 		replacement.RefreshToken = "replacement"
 		if err := store.Save(ctx, "id", replacement); err != nil {
 			t.Fatal(err)
 		}
 		second := make(chan error, 1)
-		var refreshed *model.Session
+		var refreshed *storage.Session
 		go func() {
-			second <- store.Refresh(ctx, "id", replacement, func(_ context.Context, current *model.Session) (*model.Session, error) {
+			second <- store.Refresh(ctx, "id", replacement, func(_ context.Context, current *storage.Session) (*storage.Session, error) {
 				if current.RefreshToken != "replacement" || !current.DPoPKey().Equal(replacement.DPoPKey()) {
 					return nil, errors.New("refreshed the wrong revision")
 				}
@@ -265,7 +228,7 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 			t.Error("overlapping refreshes for the same ID")
 		}
 		close(release)
-		if err := <-first; !errors.Is(err, ErrSessionChanged) {
+		if err := <-first; !errors.Is(err, storage.ErrSessionChanged) {
 			t.Errorf("superseded refresh: %v", err)
 		}
 		if err := <-second; err != nil || refreshed == nil {
@@ -275,7 +238,7 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 		if got, err := store.Get(ctx, "id"); err != nil || got.RefreshToken != "rotated" {
 			t.Errorf("did not commit an independent snapshot: %v", err)
 		}
-		if err := store.Save(ctx, "id", replacement); !errors.Is(err, ErrSessionChanged) {
+		if err := store.Save(ctx, "id", replacement); !errors.Is(err, storage.ErrSessionChanged) {
 			t.Errorf("stale Save restored a spent refresh token: %v", err)
 		}
 	})
@@ -283,19 +246,19 @@ func TestMemorySessionStoreRefreshRevision(t *testing.T) {
 
 func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemorySessionStore()
-	original := authenticatedSession(t)
+	store := storage.NewMemorySessionStore()
+	original := fixtures.NewSession(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
-	var stale []*model.Session
+	var stale []*storage.Session
 	for _, token := range []string{"rt2", "rt3"} {
 		current, err := store.Get(ctx, "id")
 		if err != nil {
 			t.Fatal(err)
 		}
 		stale = append(stale, current)
-		err = store.Refresh(ctx, "id", current, func(_ context.Context, latest *model.Session) (*model.Session, error) {
+		err = store.Refresh(ctx, "id", current, func(_ context.Context, latest *storage.Session) (*storage.Session, error) {
 			latest.AccessToken = "access-" + token
 			latest.RefreshToken = token
 			return latest, nil
@@ -305,10 +268,10 @@ func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 		}
 	}
 	for _, snapshot := range append(stale, original) {
-		if err := store.Save(ctx, "id", snapshot); !errors.Is(err, ErrSessionChanged) {
+		if err := store.Save(ctx, "id", snapshot); !errors.Is(err, storage.ErrSessionChanged) {
 			t.Errorf("stale Save: %v, want ErrSessionChanged", err)
 		}
-		err := store.Refresh(ctx, "id", snapshot, func(context.Context, *model.Session) (*model.Session, error) {
+		err := store.Refresh(ctx, "id", snapshot, func(context.Context, *storage.Session) (*storage.Session, error) {
 			return nil, errors.New("stale caller reserved the current token")
 		})
 		if err != nil {
@@ -323,22 +286,22 @@ func TestMemorySessionStoreRejectsStaleSnapshotsAcrossRotations(t *testing.T) {
 
 func TestMemorySessionStoreSaveRejectsCredentialChanges(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemorySessionStore()
-	session := authenticatedSession(t)
+	store := storage.NewMemorySessionStore()
+	session := fixtures.NewSession(t)
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
-	for name, change := range map[string]func(*model.Session){
-		"access token":  func(s *model.Session) { s.AccessToken = "other-access" },
-		"refresh token": func(s *model.Session) { s.RefreshToken = "other-refresh" },
-		"expiry":        func(s *model.Session) { s.AccessTokenExpiresAt = time.Time{} },
-		"lifetime":      func(s *model.Session) { s.AccessTokenLifetime = 0 },
-		"scope":         func(s *model.Session) { s.Scope = "atproto transition:generic" },
+	for name, change := range map[string]func(*storage.Session){
+		"access token":  func(s *storage.Session) { s.AccessToken = "other-access" },
+		"refresh token": func(s *storage.Session) { s.RefreshToken = "other-refresh" },
+		"expiry":        func(s *storage.Session) { s.AccessTokenExpiresAt = time.Time{} },
+		"lifetime":      func(s *storage.Session) { s.AccessTokenLifetime = 0 },
+		"scope":         func(s *storage.Session) { s.Scope = "atproto transition:generic" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			snapshot := *session
 			change(&snapshot)
-			if err := store.Save(ctx, "id", &snapshot); !errors.Is(err, ErrSessionChanged) {
+			if err := store.Save(ctx, "id", &snapshot); !errors.Is(err, storage.ErrSessionChanged) {
 				t.Errorf("uncoordinated Save: %v, want ErrSessionChanged", err)
 			}
 		})
@@ -347,19 +310,19 @@ func TestMemorySessionStoreSaveRejectsCredentialChanges(t *testing.T) {
 
 func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemorySessionStore()
-	never := func(context.Context, *model.Session) (*model.Session, error) {
+	store := storage.NewMemorySessionStore()
+	never := func(context.Context, *storage.Session) (*storage.Session, error) {
 		t.Error("unexpected refresh callback")
 		return nil, nil
 	}
-	session := authenticatedSession(t)
-	if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, ErrSessionNotFound) {
+	session := fixtures.NewSession(t)
+	if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Fatalf("missing session: %v", err)
 	}
 	if err := store.Save(ctx, "id", session); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Refresh(ctx, "id", authenticatedSession(t), never); !errors.Is(err, ErrSessionChanged) {
+	if err := store.Refresh(ctx, "id", fixtures.NewSession(t), never); !errors.Is(err, storage.ErrSessionChanged) {
 		t.Errorf("a stale login was able to start a refresh: %v", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
@@ -372,18 +335,18 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name    string
-		refresh RefreshFunc
+		refresh storage.RefreshFunc
 		wantErr bool
 	}{
-		{"panic", func(context.Context, *model.Session) (*model.Session, error) { panic("interrupted") }, true},
-		{"invalid snapshot", func(context.Context, *model.Session) (*model.Session, error) { return &model.Session{}, nil }, true},
-		{"no change", func(_ context.Context, current *model.Session) (*model.Session, error) {
+		{"panic", func(context.Context, *storage.Session) (*storage.Session, error) { panic("interrupted") }, true},
+		{"invalid snapshot", func(context.Context, *storage.Session) (*storage.Session, error) { return &storage.Session{}, nil }, true},
+		{"no change", func(_ context.Context, current *storage.Session) (*storage.Session, error) {
 			current.RefreshToken = "unsaved"
 			return nil, nil
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			session := authenticatedSession(t)
+			session := fixtures.NewSession(t)
 			if err := store.Save(ctx, "id", session); err != nil {
 				t.Fatal(err)
 			}
@@ -392,19 +355,19 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 			}
 			got, err := store.Get(ctx, "id")
 			if tc.wantErr {
-				if got != nil || !errors.Is(err, model.ErrRefreshUncertain) {
+				if got != nil || !errors.Is(err, storage.ErrRefreshUncertain) {
 					t.Error("interrupted rotation left credentials available")
 				}
-				if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, model.ErrRefreshUncertain) {
+				if err := store.Refresh(ctx, "id", session, never); !errors.Is(err, storage.ErrRefreshUncertain) {
 					t.Errorf("expected a blocked refresh: %v", err)
 				}
-				if err := store.UpdatePDSNonce(ctx, "id", session, "late"); !errors.Is(err, model.ErrRefreshUncertain) {
+				if err := store.UpdatePDSNonce(ctx, "id", session, "late"); !errors.Is(err, storage.ErrRefreshUncertain) {
 					t.Errorf("expected a blocked nonce update: %v", err)
 				}
 			} else if err != nil || got.RefreshToken != session.RefreshToken {
 				t.Errorf("unexpected credential change: %v", err)
 			}
-			if len(store.refreshing) != 0 {
+			if storage.PendingRefreshCount(store) != 0 {
 				t.Error("refresh reservation was not released")
 			}
 		})
@@ -413,8 +376,8 @@ func TestMemorySessionStoreRefreshCleanup(t *testing.T) {
 
 func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 	ctx := t.Context()
-	var store PDSNonceStore = NewMemorySessionStore()
-	original := authenticatedSession(t)
+	var store storage.PDSNonceStore = storage.NewMemorySessionStore()
+	original := fixtures.NewSession(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
@@ -431,8 +394,8 @@ func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 	}
 	changed := *original
 	changed.AuthorizationContext.Identity.PDS = "https://other.example"
-	for _, expected := range []*model.Session{nil, &changed, authenticatedSession(t)} {
-		if err := store.UpdatePDSNonce(ctx, "id", expected, "wrong"); !errors.Is(err, ErrSessionChanged) {
+	for _, expected := range []*storage.Session{nil, &changed, fixtures.NewSession(t)} {
+		if err := store.UpdatePDSNonce(ctx, "id", expected, "wrong"); !errors.Is(err, storage.ErrSessionChanged) {
 			t.Errorf("changed login: %v", err)
 		}
 	}
@@ -450,24 +413,24 @@ func TestUpdatePDSNonceChecksLogin(t *testing.T) {
 	if err := store.Delete(ctx, "id"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UpdatePDSNonce(ctx, "id", original, "late"); !errors.Is(err, ErrSessionNotFound) {
+	if err := store.UpdatePDSNonce(ctx, "id", original, "late"); !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Errorf("update after logout: %v", err)
 	}
-	if _, err := store.Get(ctx, "id"); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := store.Get(ctx, "id"); !errors.Is(err, storage.ErrSessionNotFound) {
 		t.Error("nonce update restored a deleted session")
 	}
 }
 
 func TestUpdatePDSNonceDuringAndAfterRotation(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemorySessionStore()
-	original := authenticatedSession(t)
+	store := storage.NewMemorySessionStore()
+	original := fixtures.NewSession(t)
 	if err := store.Save(ctx, "id", original); err != nil {
 		t.Fatal(err)
 	}
 	pds := original.AuthorizationContext.Identity.PDS
 	token := original.AuthorizationContext.AuthorizationServer.TokenEndpoint
-	err := store.Refresh(ctx, "id", original, func(ctx context.Context, next *model.Session) (*model.Session, error) {
+	err := store.Refresh(ctx, "id", original, func(ctx context.Context, next *storage.Session) (*storage.Session, error) {
 		next.AccessToken, next.RefreshToken = "new-access", "new-refresh"
 		if err := next.DPoPNonces().Set(token, "new-auth-nonce"); err != nil {
 			return nil, err
@@ -505,14 +468,14 @@ func TestUpdatePDSNonceDuringAndAfterRotation(t *testing.T) {
 
 func TestRefreshKeepsTokenNonceOnSharedOrigin(t *testing.T) {
 	ctx := t.Context()
-	store := NewMemorySessionStore()
-	s := authenticatedSession(t)
+	store := storage.NewMemorySessionStore()
+	s := fixtures.NewSession(t)
 	s.AuthorizationContext.Identity.PDS = "https://AUTH.example:0443"
 	if err := store.Save(ctx, "id", s); err != nil {
 		t.Fatal(err)
 	}
 	token := s.AuthorizationContext.AuthorizationServer.TokenEndpoint
-	err := store.Refresh(ctx, "id", s, func(ctx context.Context, next *model.Session) (*model.Session, error) {
+	err := store.Refresh(ctx, "id", s, func(ctx context.Context, next *storage.Session) (*storage.Session, error) {
 		if err := store.UpdatePDSNonce(ctx, "id", s, "earlier-pds"); err != nil {
 			return nil, err
 		}
