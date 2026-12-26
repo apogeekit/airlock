@@ -1,5 +1,5 @@
-// Package airlocktest provides synthetic records for testing Airlock storage adapters.
-package airlocktest
+// Package fixtures provides synthetic records for testing Airlock storage adapters.
+package fixtures
 
 import (
 	"testing"

@@ -1,5 +1,5 @@
 // Package testsession shares synthetic session construction between storage's
-// own tests and airlocktest without introducing an import cycle.
+// own tests and fixtures without introducing an import cycle.
 package testsession
 
 import (

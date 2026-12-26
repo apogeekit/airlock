@@ -1,16 +1,16 @@
-package airlocktest_test
+package fixtures_test
 
 import (
 	"crypto/rand"
 	"testing"
 	"time"
 
-	"github.com/apogeekit/airlock/airlocktest"
+	"github.com/apogeekit/airlock/fixtures"
 	"github.com/apogeekit/airlock/storage"
 )
 
 func TestNewSession(t *testing.T) {
-	first, second := airlocktest.NewSession(t), airlocktest.NewSession(t)
+	first, second := fixtures.NewSession(t), fixtures.NewSession(t)
 	if !first.CanRefresh() || first.IsAccessTokenExpired(time.Now()) {
 		t.Fatal("expected a current, refreshable session")
 	}

@@ -115,8 +115,8 @@ contract and [deployment](deployment.md) for key rotation.
 
 ### Testing a session store
 
-In a Go test, import `github.com/apogeekit/airlock/airlocktest` and call
-`session := airlocktest.NewSession(t)`. Pass the result to your store's
+In a Go test, import `github.com/apogeekit/airlock/fixtures` and call
+`session := fixtures.NewSession(t)`. Pass the result to your store's
 `Save` method, then check the result of `Get` with `session.SameLogin`.
 Each call generates an independent DPoP key and nonce store. The helper
 uses dummy tokens and example hosts and makes no network requests.
