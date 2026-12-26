@@ -15,24 +15,25 @@ import (
 	"github.com/apogeekit/airlock/internal/model"
 	"github.com/apogeekit/airlock/storage"
 	"github.com/apogeekit/airlock/storage/postgres"
-	_ "github.com/lib/pq"
 )
 
-func TestPendingLogins(t *testing.T) {
+func openDB(t *testing.T) *sql.DB {
+	t.Helper()
 	dsn := os.Getenv("AIRLOCK_TEST_POSTGRES_DSN")
 	if dsn == "" {
-		t.Skip("set AIRLOCK_TEST_POSTGRES_DSN to a disposable database with storage/postgres/schema.sql applied")
+		t.Skip("set AIRLOCK_TEST_POSTGRES_DSN to a migrated disposable database")
 	}
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func TestPendingLogins(t *testing.T) {
 	ctx := t.Context()
-	open := func() *sql.DB {
-		db, err := sql.Open("postgres", dsn)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { db.Close() })
-		return db
-	}
-	dbA, dbB := open(), open()
+	dbA, dbB := openDB(t), openDB(t)
 	key := make([]byte, 32)
 	rand.Read(key)
 	a, err := postgres.NewTransactionStore(dbA, key)

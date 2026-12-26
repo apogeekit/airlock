@@ -37,15 +37,16 @@ Before committing the application, restore its pinned dependency with
 
 The PostgreSQL integration test lives in a separate module. Only that
 module brings in a PostgreSQL driver. Use a disposable PostgreSQL database
-and set `AIRLOCK_TEST_POSTGRES_DSN` to its connection string. The test
-creates and consumes pending logins in the migrated table.
+and set `AIRLOCK_TEST_POSTGRES_DSN` to its connection string. The tests
+exercise pending logins and authenticated sessions across separate pools.
 
 ```sh
 psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/schema.sql
+psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/sessions.sql
 (cd internal/integration/postgres && go test -race -count=1 ./...)
 ```
 
-The CI database job starts PostgreSQL 17 and applies the same migration.
+The CI database job starts PostgreSQL 17 and applies both migrations.
 See [interoperability checks](docs/interop.md) for live discovery and manual
 browser checks. Never use personal credentials in test fixtures.
 

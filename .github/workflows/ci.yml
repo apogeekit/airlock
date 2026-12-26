@@ -50,10 +50,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - name: Test pending logins across database connections
+      - name: Test pending logins and sessions across database connections
         env:
           AIRLOCK_TEST_POSTGRES_DSN: postgres://postgres:airlock-test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/postgres?sslmode=disable
         run: |
           psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/schema.sql
+          psql "$AIRLOCK_TEST_POSTGRES_DSN" -X -v ON_ERROR_STOP=1 -f storage/postgres/sessions.sql
           cd internal/integration/postgres
           go test -race -count=1 ./...

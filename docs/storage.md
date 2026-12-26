@@ -14,35 +14,53 @@ within one process. Restarting it loses both sets of records. The memory
 session store holds sessions until deletion or replacement. Closing a
 browser alone cannot trigger server-side cleanup.
 
-## PostgreSQL pending logins
+## Optional PostgreSQL stores
 
-Apply [schema.sql](../storage/postgres/schema.sql) in your migration system
-and provide an existing `*sql.DB` backed by a PostgreSQL driver. The adapter
-does not register a driver, open a pool or modify a schema at startup.
+Choose either store independently or use both. Apply the corresponding
+SQL file once through your application's migration system.
+
+| Constructor | Migration | Table |
+| --- | --- | --- |
+| `postgres.NewTransactionStore` | [schema.sql](../storage/postgres/schema.sql) | `airlock_pending_logins` |
+| `postgres.NewSessionStore` or `postgres.NewSessionStoreWithConfig` | [sessions.sql](../storage/postgres/sessions.sql) | `airlock_sessions` |
+
+If you already use the pending-login store, apply only the new session
+migration to add authenticated sessions. You can also keep your existing
+[session store](#authenticated-sessions) without a migration.
+
+Supply an open `*sql.DB` using your PostgreSQL driver and a dedicated random
+AES key (16, 24 or 32 bytes) per store. Share the keys across instances
+and keep them outside the database. The application owns the pool and its
+health checks. The constructors do not register a driver, open a connection
+or run migrations.
 
 ```go
 import (
+    "crypto/ecdsa"
+    "database/sql"
+
     "github.com/apogeekit/airlock"
     "github.com/apogeekit/airlock/storage/postgres"
 )
 
-pending, err := postgres.NewTransactionStore(db, transactionKey)
-if err != nil {
-    return err
+func newOAuth(db *sql.DB, signingKey *ecdsa.PrivateKey, transactionKey, sessionKey []byte) (*airlock.Client, error) {
+    pending, err := postgres.NewTransactionStore(db, transactionKey)
+    if err != nil {
+        return nil, err
+    }
+    sessions, err := postgres.NewSessionStore(db, sessionKey)
+    if err != nil {
+        return nil, err
+    }
+    return airlock.New(airlock.Config{
+        BaseURL:    "https://login.example.com",
+        SigningKey: signingKey,
+        Stores:     airlock.Stores{Transactions: pending, Sessions: sessions},
+    })
 }
-oauth, err := airlock.New(airlock.Config{
-    BaseURL:    "https://login.example.com",
-    SigningKey: signingKey,
-    Stores: airlock.Stores{
-        Transactions: pending,
-        Sessions:     sharedSessions,
-    },
-})
 ```
 
-`transactionKey` is a dedicated random AES key shared across instances.
-`sharedSessions` is your authenticated [session store](#authenticated-sessions).
-The PostgreSQL adapter covers pending authorizations only.
+### PostgreSQL pending logins
 
 The table stores SHA-256 digests of the browser ID and state, an encrypted
 record, and expiry in Unix nanoseconds. State is unique across browsers.
@@ -50,6 +68,82 @@ A matching [DELETE with RETURNING](https://www.postgresql.org/docs/17/sql-delete
 claims the record atomically. Schedule the cleanup statement in the schema
 file to reclaim abandoned logins. Keep application and database clocks in
 sync. A failed or ambiguous take may already have consumed the transaction.
+
+### PostgreSQL authenticated sessions
+
+Keep `login.SessionID` in your application session after a successful
+callback. Pass it to `oauth.GetSession`, `oauth.Query` or `oauth.Procedure`
+on any instance. On logout, call `oauth.DeleteSession` and remove the
+application reference. A second login for the same DID has its own ID.
+
+The store indexes a SHA-256 digest of the opaque ID. `storage.SessionCipher`
+binds the credentials, private DPoP key and per-origin nonces to that ID.
+The store keeps expired access tokens so Airlock can refresh them. Repeating
+`Save` for the same idle login and credentials leaves newer nonces intact.
+Airlock uses `UpdatePDSNonce` for nonce writes and `Refresh` for rotation.
+
+Use a writable primary with durable commits for all instances. A refresh
+reserves a unique revision in a short transaction before contacting the
+provider. Reads and competing refreshes wait for the result with their own
+contexts. No database connection is held during the provider call. Logout
+and nonce updates can proceed, and a late response cannot recreate a row.
+Canceling a request stops its wait. The owner has a separate 30-second
+callback deadline and up to five seconds to persist the result.
+
+After a crash, readers may wait up to 35 seconds for the reservation to
+expire. An expired reservation blocks the session with
+`airlock.ErrRefreshUncertain`. Never clear it to retry a token. Delete the
+session and request a fresh login. Treat a database rollback or failover
+that loses acknowledged writes as a possible token replay and invalidate
+affected sessions. See [key rotation](deployment.md#rotating-keys).
+
+### Session lifetime and key versions
+
+`NewSessionStore(db, sessionKey)` uses version 1 and sets no local deadline.
+For an absolute lifetime or a [staged key rotation](deployment.md#rotating-keys),
+use the configured constructor. This example assumes both keys have already
+been distributed to every instance. Supply the resulting store as
+`airlock.Stores.Sessions` in the setup above.
+
+```go
+import (
+    "database/sql"
+    "time"
+
+    "github.com/apogeekit/airlock/storage/postgres"
+)
+
+func newSessions(db *sql.DB, previousKey, currentKey []byte) (*postgres.SessionStore, error) {
+    return postgres.NewSessionStoreWithConfig(db, postgres.SessionStoreConfig{
+        Keys:             map[int32][]byte{1: previousKey, 2: currentKey},
+        ActiveKeyVersion: 2,
+        MaxAge:           30 * 24 * time.Hour,
+    })
+}
+```
+
+| Column | Meaning |
+| --- | --- |
+| `key_version` | Selects the key for this row. A successful read with a newer active key re-encrypts the current record. |
+| `created_at` | Start of this login according to PostgreSQL. |
+| `updated_at` | Last write, including refresh coordination, nonce updates and re-encryption. Ordinary reads leave it unchanged. |
+| `expires_at` | Absolute login deadline, or `NULL` when `MaxAge` is zero. |
+
+`MaxAge` applies only to new or replacement logins. Supply a non-negative
+duration in whole microseconds and
+[coordinate the rollout across writers](migration.md#enabling-a-session-lifetime).
+Refresh and re-encryption preserve the original deadline. Once it passes,
+the store returns `storage.ErrSessionNotFound` and the client requires a
+new login, even if the provider would still accept the credentials. An
+expired ID stays retired. Airlock generates a fresh ID for each successful
+login.
+
+Schedule the optional cleanup statement in [sessions.sql](../storage/postgres/sessions.sql)
+to erase expired ciphertext. It retains the digest and metadata so a delayed
+`Save` cannot restore old credentials. `Delete` reports an expired login as
+missing. Purge those rows only when old saves cannot be replayed. Once a
+digest is removed, the store cannot distinguish a stale insert from a new
+login. Never queue retries of `Save` or use it to write back a snapshot.
 
 ## Implementing another transaction store
 

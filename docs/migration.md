@@ -19,6 +19,22 @@ The [first integration notes](workshop-18a.md) explain the changes.
 `airlock.New` requires refresh coordination and atomic nonce writes.
 For sign-in without XRPC, use `airlock.NewSignIn` with a basic session store.
 
+Existing stores and pending-login tables require no changes. To opt into
+`postgres.NewSessionStore`, apply [sessions.sql](../storage/postgres/sessions.sql)
+once and supply a separate session key. The [setup example](storage.md#optional-postgresql-stores)
+uses both adapters. The new table starts empty. When changing backends,
+drain in-flight refreshes and require a new login unless you migrate the
+current records and reservation state safely.
+
+If you installed the earlier six-column `airlock_sessions` table, run the
+updated [sessions.sql](../storage/postgres/sessions.sql) as a new migration
+before deploying the updated store. It keeps the ciphertext and refresh
+reservations intact. Existing rows use key version 1, record the migration
+time in `updated_at` and have no absolute deadline. Keep the original key
+as version 1. Deploy support for the new columns everywhere before
+[rotating keys](deployment.md#rolling-out-a-session-encryption-key) or
+[enabling a session lifetime](#enabling-a-session-lifetime).
+
 Applications can define a narrow interface at the call site.
 
 ```go
@@ -28,3 +44,33 @@ type RecordReader interface {
 
 var _ RecordReader = (*airlock.Client)(nil)
 ```
+
+## Enabling a session lifetime
+
+The instance that saves a new or replacement login sets its deadline.
+During a rolling update, a writer still using `MaxAge = 0` can create a
+session with `expires_at IS NULL`. Refresh, nonce updates and re-encryption
+preserve that value even after every instance has switched.
+
+For a coordinated switch, pause login completion and drain in-flight
+saves. Set the same nonzero `MaxAge` on every writer and verify the
+configuration before resuming login completion.
+
+If logins must continue, record the result of `SELECT clock_timestamp()`
+before the rollout. Once every writer uses the new lifetime and all old
+writers have drained, bind that timestamp to `$1` to count logins created
+during the rollout without a deadline.
+
+```sql
+SELECT count(*) FROM airlock_sessions
+WHERE created_at >= $1 AND expires_at IS NULL;
+```
+
+With either approach, existing sessions keep their original deadlines,
+including `NULL`. Omit the `created_at` filter to include older sessions
+and saves that started before the recorded time.
+
+For each affected row, set `expires_at` to `created_at` plus the intended
+lifetime or expire it immediately to require a fresh login. Keep the
+digest during [expiry cleanup](storage.md#session-lifetime-and-key-versions).
+Repeat the check to verify that no affected rows remain.
