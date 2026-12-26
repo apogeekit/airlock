@@ -26,6 +26,14 @@ uses both adapters. The new table starts empty. When changing backends,
 drain in-flight refreshes and require a new login unless you migrate the
 current records and reservation state safely.
 
+If you installed the earlier six-column `airlock_sessions` table, run the
+updated [sessions.sql](../storage/postgres/sessions.sql) as a new migration
+before deploying the updated store. It keeps the ciphertext and refresh
+reservations intact. Existing rows use key version 1, record the migration
+time in `updated_at` and have no absolute deadline. Keep the original key
+as version 1. Enable [new keys and session lifetimes](storage.md#session-lifetime-and-key-versions)
+only after all instances understand the new columns.
+
 Applications can define a narrow interface at the call site.
 
 ```go

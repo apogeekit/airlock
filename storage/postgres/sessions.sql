@@ -1,5 +1,5 @@
--- Independent of schema.sql (pending logins). Apply once before using NewSessionStore.
-CREATE TABLE airlock_sessions (
+-- Independent of schema.sql (pending logins). Run before using NewSessionStore.
+CREATE TABLE IF NOT EXISTS airlock_sessions (
     session_digest bytea PRIMARY KEY,
     ciphertext bytea NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -12,7 +12,18 @@ CREATE TABLE airlock_sessions (
     refresh_until timestamptz
 );
 
-CREATE INDEX airlock_sessions_created_idx ON airlock_sessions (created_at);
+-- Also upgrade the original six-column table without rewriting encrypted
+-- records. Existing sessions use key 1 and have no absolute deadline.
+ALTER TABLE airlock_sessions
+    ADD COLUMN IF NOT EXISTS key_version integer NOT NULL DEFAULT 1 CHECK (key_version > 0),
+    ADD COLUMN IF NOT EXISTS updated_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+    ADD COLUMN IF NOT EXISTS expires_at timestamptz;
 
--- Optional maintenance for an application with a 30-day retention policy.
--- DELETE FROM airlock_sessions WHERE created_at < clock_timestamp() - interval '30 days';
+CREATE INDEX IF NOT EXISTS airlock_sessions_created_idx ON airlock_sessions (created_at);
+CREATE INDEX IF NOT EXISTS airlock_sessions_expiry_idx ON airlock_sessions (expires_at)
+    WHERE expires_at IS NOT NULL AND octet_length(ciphertext) > 0;
+
+-- Optional maintenance. Erase expired credentials but keep the digest so
+-- a delayed Save cannot insert the same login with a new deadline.
+-- UPDATE airlock_sessions SET ciphertext = ''::bytea, updated_at = clock_timestamp()
+-- WHERE expires_at <= CURRENT_TIMESTAMP AND octet_length(ciphertext) > 0;

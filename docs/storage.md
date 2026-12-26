@@ -22,7 +22,7 @@ SQL file once through your application's migration system.
 | Constructor | Migration | Table |
 | --- | --- | --- |
 | `postgres.NewTransactionStore` | [schema.sql](../storage/postgres/schema.sql) | `airlock_pending_logins` |
-| `postgres.NewSessionStore` | [sessions.sql](../storage/postgres/sessions.sql) | `airlock_sessions` |
+| `postgres.NewSessionStore` or `postgres.NewSessionStoreWithConfig` | [sessions.sql](../storage/postgres/sessions.sql) | `airlock_sessions` |
 
 If you already use the pending-login store, apply only the new session
 migration to add authenticated sessions. You can also keep your existing
@@ -31,8 +31,8 @@ migration to add authenticated sessions. You can also keep your existing
 Supply an open `*sql.DB` using your PostgreSQL driver and a dedicated random
 AES key (16, 24 or 32 bytes) per store. Share the keys across instances
 and keep them outside the database. The application owns the pool and its
-health checks. Neither constructor registers a driver, opens a connection
-or runs migrations.
+health checks. The constructors do not register a driver, open a connection
+or run migrations.
 
 ```go
 import (
@@ -78,13 +78,9 @@ application reference. A second login for the same DID has its own ID.
 
 The store indexes a SHA-256 digest of the opaque ID. `storage.SessionCipher`
 binds the credentials, private DPoP key and per-origin nonces to that ID.
-The other columns track creation time, a revision and refresh status. The
-store keeps expired access tokens so Airlock can refresh them. Repeating
+The store keeps expired access tokens so Airlock can refresh them. Repeating
 `Save` for the same idle login and credentials leaves newer nonces intact.
 Airlock uses `UpdatePDSNonce` for nonce writes and `Refresh` for rotation.
-
-Schedule deletion by `created_at` if you need a maximum session age. The sample
-cleanup in the migration is optional and runs only when you schedule it.
 
 Use a writable primary with durable commits for all instances. A refresh
 reserves a unique revision in a short transaction before contacting the
@@ -100,6 +96,52 @@ expire. An expired reservation blocks the session with
 session and request a fresh login. Treat a database rollback or failover
 that loses acknowledged writes as a possible token replay and invalidate
 affected sessions. See [key rotation](deployment.md#rotating-keys).
+
+### Session lifetime and key versions
+
+`NewSessionStore(db, sessionKey)` uses version 1 and sets no local deadline.
+For an absolute lifetime or a [staged key rotation](deployment.md#rotating-keys),
+use the configured constructor. This example assumes both keys have already
+been distributed to every instance. Supply the resulting store as
+`airlock.Stores.Sessions` in the setup above.
+
+```go
+import (
+    "database/sql"
+    "time"
+
+    "github.com/apogeekit/airlock/storage/postgres"
+)
+
+func newSessions(db *sql.DB, previousKey, currentKey []byte) (*postgres.SessionStore, error) {
+    return postgres.NewSessionStoreWithConfig(db, postgres.SessionStoreConfig{
+        Keys:             map[int32][]byte{1: previousKey, 2: currentKey},
+        ActiveKeyVersion: 2,
+        MaxAge:           30 * 24 * time.Hour,
+    })
+}
+```
+
+| Column | Meaning |
+| --- | --- |
+| `key_version` | Selects the key for this row. A successful read with a newer active key re-encrypts the current record. |
+| `created_at` | Start of this login according to PostgreSQL. |
+| `updated_at` | Last write, including refresh coordination, nonce updates and re-encryption. Ordinary reads leave it unchanged. |
+| `expires_at` | Absolute login deadline, or `NULL` when `MaxAge` is zero. |
+
+`MaxAge` applies only to new or replacement logins. Supply a non-negative
+duration in whole microseconds. Refresh and re-encryption preserve the
+original deadline. Once it passes, the store returns
+`storage.ErrSessionNotFound` and the client requires a new login, even if
+the provider would still accept the credentials. An expired ID stays
+retired. Airlock generates a fresh ID for each successful login.
+
+Schedule the optional cleanup statement in [sessions.sql](../storage/postgres/sessions.sql)
+to erase expired ciphertext. It retains the digest and metadata so a delayed
+`Save` cannot restore old credentials. `Delete` reports an expired login as
+missing. Purge those rows only when old saves cannot be replayed. Once a
+digest is removed, the store cannot distinguish a stale insert from a new
+login. Never queue retries of `Save` or use it to write back a snapshot.
 
 ## Implementing another transaction store
 

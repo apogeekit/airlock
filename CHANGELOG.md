@@ -14,6 +14,8 @@ JSON XRPC for Go 1.26 web applications.
 - Share pending logins and authenticated sessions with independent
   [PostgreSQL stores](docs/storage.md#optional-postgresql-stores) or use
   `storage.TransactionCipher` and `storage.SessionCipher` in custom adapters.
+- Set an optional absolute lifetime and rotate PostgreSQL session encryption
+  keys gradually with `postgres.NewSessionStoreWithConfig`.
 - Choose `NewSignIn` for limited stores. Full clients check refresh and nonce
   support during initialization. Network policy is independent of `APP_ENV`
   and `http.DefaultTransport`.

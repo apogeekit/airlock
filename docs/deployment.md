@@ -45,15 +45,33 @@ across independent PostgreSQL pools.
   key per store. Pause new starts for the pending window, clear remaining
   records, then restart all writers and readers on the new key. A custom
   store may instead retain old read keys with explicit key versions.
-- **Session encryption key.** The PostgreSQL session store also uses one
-  key. Count nonce writes and rotations toward the limit of 2^32 seals per
-  key. Before reaching it, pause writers, drain rotations, invalidate old
-  sessions and restart all instances with the replacement key. For gradual
-  rotation, use a custom adapter that tracks key versions. Write new records
-  with the new key. On an authenticated session read, open with
-  the old key and reseal with the new one under a revision check. A digest
-  index alone does not recover the session ID needed to open idle records.
-  Retire or invalidate untouched sessions before removing old keys.
+- **Session encryption key.** Use a dedicated random key for each positive,
+  increasing version. Rotate before 2^32 seals per key across all instances,
+  including nonce writes, re-encryption and failed writes. For a planned
+  rotation, follow the steps below.
+
+### Rolling out a session encryption key
+
+1. Apply the [session migration](migration.md) and deploy the version-aware
+   store everywhere. Keep version 1 active while distributing both keys via
+   [`SessionStoreConfig`](storage.md#session-lifetime-and-key-versions).
+   Wait for all older binaries and their in-flight refreshes to drain.
+2. Set `ActiveKeyVersion` to 2 and keep both keys available. New logins use
+   the active key. Reads upgrade older rows under a revision and ciphertext
+   check. Nonce writes and refresh commits preserve a newer key version
+   even on instances still writing version 1. Roll back only to a build
+   and configuration that can read every version already written.
+3. Once all writers have switched, check the remaining rows with
+   `SELECT key_version, count(*) FROM airlock_sessions WHERE octet_length(ciphertext) > 0 GROUP BY key_version`.
+   An idle session cannot be re-encrypted from its digest alone. Let it
+   migrate on use, expire it or invalidate it deliberately. Run
+   [expiry cleanup](storage.md#session-lifetime-and-key-versions) before
+   checking counts. Remove the old key only after its encrypted records
+   and in-flight operations are gone.
+
+A missing key or failed authentication returns a storage error. Never reuse
+a version number for different key material. If a key is compromised,
+invalidate the affected sessions instead of relying on gradual migration.
 
 Never restore an older usable refresh token from backup. If you cannot
 establish which rotations were committed, invalidate the affected sessions.

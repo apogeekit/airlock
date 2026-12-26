@@ -30,18 +30,25 @@ func (s *SessionStore) Refresh(ctx context.Context, id string, expected *storage
 		if !expected.SameLogin(r.session) {
 			return storage.ErrSessionChanged
 		}
+		if !sameTokens(r.session, expected) {
+			return nil
+		}
 		if r.blocked {
 			return storage.ErrRefreshUncertain
 		}
-		pending = r.pending
-		if pending || r.session.AccessToken != expected.AccessToken || r.session.RefreshToken != expected.RefreshToken {
+		if r.pending {
+			pending = true
 			return nil
 		}
 		current = r.session
 		err := tx.QueryRowContext(ctx, `
 UPDATE airlock_sessions SET revision = gen_random_uuid(), refresh_failed = false,
-    refresh_until = clock_timestamp() + $2 * interval '1 second'
-WHERE session_digest = $1 RETURNING revision::text`, key[:], (refreshTimeout + commitTimeout).Seconds()).Scan(&revision)
+    updated_at = clock_timestamp(), refresh_until = clock_timestamp() + $2 * interval '1 second'
+WHERE session_digest = $1 AND `+liveSession+` RETURNING revision::text`,
+			key[:], (refreshTimeout + commitTimeout).Seconds()).Scan(&revision)
+		if errors.Is(err, sql.ErrNoRows) {
+			return storage.ErrSessionNotFound
+		}
 		if err != nil {
 			return &storage.StorageError{Cause: err}
 		}
@@ -106,26 +113,30 @@ func (s *SessionStore) finish(ctx context.Context, id, revision string, next *st
 			return storage.ErrRefreshUncertain
 		}
 		if errors.Is(outcome, storage.ErrInvalidGrant) || errors.Is(outcome, storage.ErrTokenSubjectMismatch) {
-			return affected(tx.ExecContext(ctx, "DELETE FROM airlock_sessions WHERE session_digest = $1", key[:]))
+			return affected(tx.ExecContext(ctx, "DELETE FROM airlock_sessions WHERE session_digest = $1 AND "+liveSession, key[:]))
 		}
 		var backend *storage.StorageError
 		if errors.Is(outcome, storage.ErrRefreshUncertain) || errors.As(outcome, &backend) {
-			return affected(tx.ExecContext(ctx, "UPDATE airlock_sessions SET refresh_until = '-infinity' WHERE session_digest = $1", key[:]))
+			return affected(tx.ExecContext(ctx, `
+UPDATE airlock_sessions SET refresh_until = '-infinity', updated_at = clock_timestamp()
+WHERE session_digest = $1 AND `+liveSession, key[:]))
 		}
 		if outcome != nil || next == nil {
 			// A definitive failure or no-op did not spend the token. Keep
 			// the current ciphertext, including any intervening nonce writes.
 			return affected(tx.ExecContext(ctx, `
-UPDATE airlock_sessions SET refresh_until = NULL, refresh_failed = $2
-WHERE session_digest = $1`, key[:], outcome != nil))
+UPDATE airlock_sessions SET refresh_until = NULL, refresh_failed = $2, updated_at = clock_timestamp()
+WHERE session_digest = $1 AND `+liveSession, key[:], outcome != nil))
 		}
-		sealed, err := s.sealRotation(id, r.session, next)
+		version := max(s.active, r.keyVersion)
+		sealed, err := sealRotation(s.ciphers[version], id, r.session, next)
 		if err != nil {
 			return &storage.StorageError{Cause: err}
 		}
 		return affected(tx.ExecContext(ctx, `
-UPDATE airlock_sessions SET ciphertext = $2, refresh_until = NULL
-WHERE session_digest = $1`, key[:], sealed))
+UPDATE airlock_sessions SET ciphertext = $2, key_version = $3,
+    refresh_until = NULL, updated_at = clock_timestamp()
+WHERE session_digest = $1 AND `+liveSession, key[:], sealed, version))
 	})
 	if err == nil {
 		return outcome
@@ -138,12 +149,12 @@ WHERE session_digest = $1`, key[:], sealed))
 	// the wait for this exact unresolved reservation. If the database remains
 	// unavailable, its original deadline still fails closed.
 	_, _ = s.db.ExecContext(ctx, `
-UPDATE airlock_sessions SET refresh_until = '-infinity'
-WHERE session_digest = $1 AND revision = $2 AND refresh_until IS NOT NULL`, key[:], revision)
+UPDATE airlock_sessions SET refresh_until = '-infinity', updated_at = clock_timestamp()
+WHERE session_digest = $1 AND revision = $2 AND refresh_until IS NOT NULL AND `+liveSession, key[:], revision)
 	return errors.Join(storage.ErrRefreshUncertain, err)
 }
 
-func (s *SessionStore) sealRotation(id string, current, next *storage.Session) ([]byte, error) {
+func sealRotation(cipher *storage.SessionCipher, id string, current, next *storage.Session) ([]byte, error) {
 	snapshot, err := next.Clone()
 	if err != nil {
 		return nil, err
@@ -166,5 +177,5 @@ func (s *SessionStore) sealRotation(id string, current, next *storage.Session) (
 			}
 		}
 	}
-	return s.cipher.Seal(id, snapshot)
+	return cipher.Seal(id, snapshot)
 }

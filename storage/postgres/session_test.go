@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/apogeekit/airlock/internal/model"
 	"github.com/apogeekit/airlock/storage"
 )
 
@@ -57,4 +60,54 @@ func TestRefreshDeadlineWithPartialResult(t *testing.T) {
 			t.Fatalf("partial result after deadline: %v", err)
 		}
 	})
+}
+
+func TestSessionStoreConfig(t *testing.T) {
+	db := sql.OpenDB(unavailableConnector{errors.New("offline")})
+	defer db.Close()
+	key := make([]byte, 32)
+	for _, config := range []SessionStoreConfig{
+		{},
+		{ActiveKeyVersion: 2, Keys: map[int32][]byte{1: key}},
+		{ActiveKeyVersion: 1, Keys: map[int32][]byte{1: key, 0: key}},
+		{ActiveKeyVersion: 1, Keys: map[int32][]byte{1: key, 2: []byte("bad")}},
+		{ActiveKeyVersion: 1, Keys: map[int32][]byte{1: key}, MaxAge: -time.Second},
+		{ActiveKeyVersion: 1, Keys: map[int32][]byte{1: key}, MaxAge: time.Nanosecond},
+	} {
+		if _, err := NewSessionStoreWithConfig(db, config); err == nil {
+			t.Error("invalid configuration accepted")
+		}
+	}
+	cfg := SessionStoreConfig{ActiveKeyVersion: 1, Keys: map[int32][]byte{1: key}}
+	if _, err := NewSessionStoreWithConfig(db, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%v %#v", cfg, cfg); got != "SessionStoreConfig{redacted} SessionStoreConfig{redacted}" {
+		t.Error("session key configuration exposed in logs")
+	}
+}
+
+func TestWaiterRefreshError(t *testing.T) {
+	expired := &storage.Session{AccessToken: "old", AccessTokenExpiresAt: time.Now().Add(-time.Hour)}
+	row := sessionRow{session: expired, failed: true}
+	if done, err := row.refreshResult(expired); !done || !errors.Is(err, model.ErrSessionExpired) {
+		t.Fatal("waiter lost terminal token expiry")
+	}
+	for _, current := range []*storage.Session{
+		{AccessToken: "new"},
+		{AccessToken: "old", RefreshToken: "new"},
+	} {
+		for _, row := range []sessionRow{
+			{session: current, failed: true},
+			{session: current, pending: true},
+			{session: current, pending: true, blocked: true},
+		} {
+			if done, err := row.refreshResult(expired); !done || err != nil {
+				t.Fatalf("waiter inherited a later rotation: %v", err)
+			}
+			if done, err := row.refreshResult(current); done && err == nil {
+				t.Fatal("waiter ignored a pending or failed refresh for its own tokens")
+			}
+		}
+	}
 }
