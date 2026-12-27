@@ -14,6 +14,8 @@ import (
 )
 
 type fakeOAuth struct {
+	provider                                string
+	signupErr                               error
 	handle, pendingID, callbackID, rawQuery string
 	queryID, nsid, deletedID                string
 	callbackErr, queryErr, getErr           error
@@ -25,6 +27,11 @@ const authenticatedID = "fresh-authenticated-session"
 func (f *fakeOAuth) StartAuthorization(_ context.Context, handle, id string) (string, error) {
 	f.handle, f.pendingID = handle, id
 	return "https://authorization.example/authorize", nil
+}
+
+func (f *fakeOAuth) StartSignup(_ context.Context, provider, id string) (string, error) {
+	f.provider, f.pendingID = provider, id
+	return "https://authorization.example/authorize", f.signupErr
 }
 
 func (f *fakeOAuth) CompleteAuthorization(_ context.Context, callback airlock.Callback) (*airlock.LoginResult, error) {
@@ -128,6 +135,55 @@ func TestSignInAccountAndLogout(t *testing.T) {
 	w = testRequest(t, handler, "POST", "/logout", url.Values{"csrf": {csrf.Value}}, auth, csrf)
 	if w.Code != http.StatusSeeOther || fake.deletedID != auth.Value || responseCookie(t, w, sessionCookie).MaxAge >= 0 {
 		t.Fatal("logout did not delete both copies of the session")
+	}
+}
+
+func TestSignupForm(t *testing.T) {
+	fake := &fakeOAuth{}
+	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
+	home := testRequest(t, handler, "GET", "/", nil)
+	csrf := responseCookie(t, home, csrfCookie)
+	browser := responseCookie(t, home, pendingCookie)
+	if !strings.Contains(home.Body.String(), `action="/signup"`) || !strings.Contains(home.Body.String(), `value="https://bsky.social"`) ||
+		strings.Count(home.Body.String(), csrf.Value) != 2 {
+		t.Fatal("signup and sign-in should share the form token")
+	}
+	form := url.Values{"csrf": {csrf.Value}, "provider": {" https://host.example "}}
+	for _, tc := range []struct {
+		name    string
+		form    url.Values
+		cookies []*http.Cookie
+		status  int
+	}{
+		{"expired browser", form, []*http.Cookie{csrf}, http.StatusForbidden},
+		{"signed in", form, []*http.Cookie{csrf, browser, {Name: sessionCookie, Value: authenticatedID}}, http.StatusSeeOther},
+		{"no provider", url.Values{"csrf": {csrf.Value}}, []*http.Cookie{csrf, browser}, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := testRequest(t, handler, "POST", "/signup", tc.form, tc.cookies...)
+			if w.Code != tc.status || fake.provider != "" || fake.handle != "" {
+				t.Fatal("unexpected signup attempt")
+			}
+		})
+	}
+	fake.signupErr = errors.Join(airlock.ErrSignupUnsupported, errors.New("private"))
+	w := testRequest(t, handler, "POST", "/signup", form, csrf, browser)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "another provider") ||
+		strings.Contains(w.Body.String(), "private") || len(w.Result().Cookies()) != 0 {
+		t.Fatal("unsupported signup should offer another provider and preserve pending logins")
+	}
+	fake.signupErr = nil
+	w = testRequest(t, handler, "POST", "/signup", form, csrf, browser)
+	if w.Code != http.StatusSeeOther || fake.provider != "https://host.example" || fake.handle != "" ||
+		w.Header().Get("Location") != "https://authorization.example/authorize" || fake.pendingID != browser.Value ||
+		responseCookie(t, w, pendingCookie).Value != browser.Value {
+		t.Fatal("signup did not use the selected provider and existing browser")
+	}
+	raw := "state=s&code=c&iss=https%3A%2F%2Fauthorization.example"
+	w = testRequest(t, handler, "GET", "/oauth/callback?"+raw, nil, browser)
+	if w.Code != http.StatusSeeOther || fake.callbackID != browser.Value || fake.rawQuery != raw ||
+		responseCookie(t, w, sessionCookie).Value != authenticatedID || responseCookie(t, w, pendingCookie).MaxAge >= 0 {
+		t.Fatal("signup did not use the shared callback")
 	}
 }
 
@@ -241,7 +297,7 @@ func TestMeSessionLookupFailure(t *testing.T) {
 func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 	fake := &fakeOAuth{callbackErr: errors.New("secret callback"), queryErr: airlock.ErrReauthenticationRequired}
 	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
-	for _, path := range []string{"/login", "/logout"} {
+	for _, path := range []string{"/login", "/signup", "/logout"} {
 		w := testRequest(t, handler, "POST", path+"?csrf=abc", url.Values{"handle": {"alice.bsky.social"}}, &http.Cookie{Name: csrfCookie, Value: "abc"})
 		if w.Code != http.StatusForbidden {
 			t.Errorf("%s accepted CSRF token outside the form body", path)
@@ -271,7 +327,7 @@ func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 func TestRejectsCrossOriginPosts(t *testing.T) {
 	fake := &fakeOAuth{}
 	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
-	for _, path := range []string{"/login", "/logout"} {
+	for _, path := range []string{"/login", "/signup", "/logout"} {
 		w := httptest.NewRecorder()
 		r := httptest.NewRequest("POST", "https://app.example"+path, strings.NewReader("csrf=abc&handle=alice.example"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
