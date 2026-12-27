@@ -37,6 +37,39 @@ func (c *Client) discoverAccountServer(ctx context.Context, pds string) (*model.
 	return c.fetchAuthorizationServerMetadata(ctx, resource.AuthorizationServers[0])
 }
 
+// verifySignupIdentity establishes the account-to-issuer link independently
+// of the issuer's claim in the token response.
+func (c *Client) verifySignupIdentity(ctx context.Context, did, issuer string) (*model.Identity, error) {
+	doc, err := c.ResolveDID(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	pds, err := doc.PDSEndpoint()
+	if err != nil {
+		return nil, err
+	}
+	server, err := c.discoverAccountServer(ctx, pds)
+	if err != nil {
+		return nil, err
+	}
+	if server.Issuer != issuer {
+		return nil, errors.New("account PDS authorization server issuer mismatch")
+	}
+
+	handle, err := doc.ClaimedHandle()
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := c.ResolveHandle(ctx, handle.String())
+	if err != nil {
+		return nil, err
+	}
+	if resolved != did {
+		return nil, errors.New("claimed handle does not resolve to the token subject")
+	}
+	return &model.Identity{DID: did, PDS: pds, Handle: handle}, nil
+}
+
 // discoverProvider accepts a PDS or an entryway for signup. Only the absence
 // of a resource document permits direct discovery at the supplied origin.
 func (c *Client) discoverProvider(ctx context.Context, origin string) (*model.AuthorizationServerMetadata, error) {
