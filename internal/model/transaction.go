@@ -9,8 +9,17 @@ import (
 
 const pendingTransactionLifetime = 10 * time.Minute
 
+// AuthorizationFlow determines when the account identity is verified.
+type AuthorizationFlow string
+
+const (
+	FlowSignIn AuthorizationFlow = "signin"
+	FlowSignUp AuthorizationFlow = "signup"
+)
+
 // AuthorizationTransaction must be bound to the initiating browser session.
 type AuthorizationTransaction struct {
+	Flow                 AuthorizationFlow
 	AuthorizationContext AuthorizationContext
 	ClientID             string
 	ClientSigningKeyID   string // The client assertion's kid, not the session's DPoP key.
@@ -31,6 +40,15 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 	if authorization == nil {
 		return nil, errors.New("authorization transaction: authorization context is required")
 	}
+	return newTransaction(FlowSignIn, *authorization, client, scope)
+}
+
+// NewSignupTransaction binds the issuer before the account is known.
+func NewSignupTransaction(server AuthorizationServerMetadata, client *ClientMetadata, scope string) (*AuthorizationTransaction, error) {
+	return newTransaction(FlowSignUp, AuthorizationContext{AuthorizationServer: server}, client, scope)
+}
+
+func newTransaction(flow AuthorizationFlow, authorization AuthorizationContext, client *ClientMetadata, scope string) (*AuthorizationTransaction, error) {
 	if client == nil || client.ClientID == "" {
 		return nil, errors.New("authorization transaction: client metadata with a client ID is required")
 	}
@@ -60,7 +78,8 @@ func NewAuthorizationTransaction(authorization *AuthorizationContext, client *Cl
 		signingKeyID = client.JWKS.Keys[0].Kid
 	}
 	return &AuthorizationTransaction{
-		AuthorizationContext: *authorization,
+		Flow:                 flow,
+		AuthorizationContext: authorization,
 		ClientID:             client.ClientID,
 		ClientSigningKeyID:   signingKeyID,
 		RedirectURI:          client.RedirectURIs[0],

@@ -2,8 +2,17 @@ package storage
 
 import "github.com/apogeekit/airlock/internal/model"
 
+// AuthorizationFlow identifies the pending login's identity requirements.
+type AuthorizationFlow = model.AuthorizationFlow
+
+const (
+	FlowSignIn = model.FlowSignIn
+	FlowSignUp = model.FlowSignUp
+)
+
 // AuthorizationTransaction is the single-use login record supplied to Save.
-// Use State as the unique lookup key and ExpiresAt for cleanup.
+// Preserve Flow even when the identity is empty during signup. Use State as
+// the unique lookup key and ExpiresAt for cleanup.
 type AuthorizationTransaction = model.AuthorizationTransaction
 
 // Session is a credential-bearing snapshot for trusted storage adapters.

@@ -14,7 +14,7 @@ import (
 func sessionInputs(t *testing.T) (*AuthorizationTransaction, *TokenResponse) {
 	t.Helper()
 	auth := &AuthorizationContext{
-		Identity: Identity{DID: "did:web:alice.example.com", PDS: "https://pds.example"},
+		Identity: Identity{Handle: Handle{name: "alice.example.com"}, DID: "did:web:alice.example.com", PDS: "https://pds.example"},
 		AuthorizationServer: AuthorizationServerMetadata{
 			Issuer:        "https://issuer.example",
 			TokenEndpoint: "https://auth.example/token",

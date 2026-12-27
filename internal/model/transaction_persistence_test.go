@@ -54,7 +54,7 @@ func TestTransactionCipherRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.AuthorizationContext, tx.AuthorizationContext) ||
+	if got.Flow != FlowSignIn || !reflect.DeepEqual(got.AuthorizationContext, tx.AuthorizationContext) ||
 		got.ClientID != tx.ClientID || got.ClientSigningKeyID != tx.ClientSigningKeyID ||
 		got.RedirectURI != tx.RedirectURI || got.Scope != tx.Scope || got.PKCE != tx.PKCE ||
 		got.State != tx.State || !got.ExpiresAt.Equal(tx.ExpiresAt) ||
@@ -68,6 +68,82 @@ func TestTransactionCipherRoundTrip(t *testing.T) {
 		nonce, err := got.DPoPNonces().Get(target)
 		if err != nil || nonce != want {
 			t.Error("restored transaction lost a per-origin nonce")
+		}
+	}
+}
+
+func TestTransactionCipherSignup(t *testing.T) {
+	server, err := ParseAuthorizationServerMetadata([]byte(authorizationServerMetadataDocument))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.PromptValuesSupported = []string{"create"}
+	client := &ClientMetadata{
+		ClientID: "https://client.example/metadata", RedirectURIs: []string{"https://client.example/callback"},
+		Scope: "atproto", JWKS: JWKS{Keys: []JWK{{Kid: "key"}}},
+	}
+	tx, err := NewSignupTransaction(*server, client, client.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := NewTransactionCipher(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := c.Seal("browser", tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := c.Open("browser", tx.State, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Flow != FlowSignUp || got.AuthorizationContext.Identity != (Identity{}) ||
+		!reflect.DeepEqual(got.AuthorizationContext.AuthorizationServer, *server) ||
+		got.PKCE != tx.PKCE || !got.DPoPKey().Equal(tx.DPoPKey()) || got.State != tx.State {
+		t.Fatal("signup lost flow, issuer or transaction bindings")
+	}
+	for _, id := range []Identity{{DID: "did:web:alice.example.com"}, {PDS: "https://pds.example"}, {Handle: Handle{name: "alice.example.com"}}} {
+		tx.AuthorizationContext.Identity = id
+		if _, err := c.Seal("browser", tx); err == nil {
+			t.Fatal("accepted an account binding on a pending signup")
+		}
+	}
+}
+
+func TestTransactionCipherLegacySignIn(t *testing.T) {
+	tx, _ := sessionInputs(t)
+	c, err := NewTransactionCipher(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := c.Seal("browser", tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding, err := c.associatedData("browser", tx.State)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plaintext, err := c.aead.Open(nil, nil, sealed, binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(plaintext, &record); err != nil {
+		t.Fatal(err)
+	}
+	record["version"] = json.RawMessage("1")
+	delete(record, "flow")
+	for _, handle := range []string{`"alice.example.com"`, `""`} {
+		record["handle"] = json.RawMessage(handle)
+		legacy, err := json.Marshal(record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := c.Open("browser", tx.State, c.aead.Seal(nil, nil, legacy, binding))
+		if err != nil || got.Flow != FlowSignIn || got.AuthorizationContext.Identity.DID != tx.AuthorizationContext.Identity.DID {
+			t.Fatalf("restoring version 1 sign-in: %v", err)
 		}
 	}
 }
@@ -139,6 +215,13 @@ func TestTransactionCipherRejectsIncompleteAndExpiredRecords(t *testing.T) {
 		expiry bool
 	}{
 		{"version", func(r *transactionRecord) { r.Version++ }, false},
+		{"unknown flow", func(r *transactionRecord) { r.Flow = "other" }, false},
+		{"missing flow", func(r *transactionRecord) { r.Flow = "" }, false},
+		{"signup with identity", func(r *transactionRecord) { r.Flow = FlowSignUp }, false},
+		{"signin missing handle", func(r *transactionRecord) { r.Handle = "" }, false},
+		{"signin missing DID", func(r *transactionRecord) { r.DID = "" }, false},
+		{"signin missing PDS", func(r *transactionRecord) { r.PDS = "" }, false},
+		{"legacy without DID", func(r *transactionRecord) { r.Version, r.Flow, r.DID = 1, "", "" }, false},
 		{"missing verifier", func(r *transactionRecord) { r.PKCE.Verifier = "" }, false},
 		{"missing key", func(r *transactionRecord) { r.DPoPKey = nil }, false},
 		{"missing expiry", func(r *transactionRecord) { r.ExpiresAt = time.Time{} }, false},

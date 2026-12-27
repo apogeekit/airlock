@@ -27,13 +27,14 @@ func NewTransactionCipher(key []byte) (*TransactionCipher, error) {
 	return &TransactionCipher{aead: aead}, nil
 }
 
-const transactionRecordVersion = 1
+const transactionRecordVersion = 2
 
 type transactionRecord struct {
 	Version             int                         `json:"version"`
-	Handle              string                      `json:"handle"`
-	DID                 string                      `json:"did"`
-	PDS                 string                      `json:"pds"`
+	Flow                AuthorizationFlow           `json:"flow"`
+	Handle              string                      `json:"handle,omitempty"`
+	DID                 string                      `json:"did,omitempty"`
+	PDS                 string                      `json:"pds,omitempty"`
 	AuthorizationServer AuthorizationServerMetadata `json:"authorization_server"`
 	ClientID            string                      `json:"client_id"`
 	ClientSigningKeyID  string                      `json:"client_signing_key_id"`
@@ -46,7 +47,19 @@ type transactionRecord struct {
 }
 
 func (r transactionRecord) complete() bool {
-	return r.DID != "" && r.PDS != "" && r.AuthorizationServer.Issuer != "" &&
+	switch r.Flow {
+	case FlowSignIn:
+		if r.DID == "" || r.PDS == "" || (r.Version != 1 && r.Handle == "") {
+			return false
+		}
+	case FlowSignUp:
+		if r.Handle != "" || r.DID != "" || r.PDS != "" {
+			return false
+		}
+	default:
+		return false
+	}
+	return r.AuthorizationServer.Issuer != "" &&
 		r.AuthorizationServer.TokenEndpoint != "" && r.ClientID != "" &&
 		r.ClientSigningKeyID != "" && r.RedirectURI != "" && r.Scope != "" &&
 		r.PKCE.Verifier != "" && r.PKCE.Challenge == generateCodeChallenge(r.PKCE.Verifier) &&
@@ -89,6 +102,7 @@ func (c *TransactionCipher) Seal(browserID string, transaction *AuthorizationTra
 	identity := transaction.AuthorizationContext.Identity
 	record := transactionRecord{
 		Version:             transactionRecordVersion,
+		Flow:                transaction.Flow,
 		Handle:              identity.Handle.String(),
 		DID:                 identity.DID,
 		PDS:                 identity.PDS,
@@ -130,7 +144,14 @@ func (c *TransactionCipher) Open(browserID, state string, sealed []byte) (*Autho
 		return nil, errors.New("open transaction: invalid record")
 	}
 	defer clear(record.DPoPKey)
-	if record.Version != transactionRecordVersion || !record.complete() {
+	// Version 1 only supported sign-in and allowed an omitted handle. Never
+	// interpret a missing account binding as a request to start signup.
+	if record.Version == 1 && record.Flow == "" {
+		record.Flow = FlowSignIn
+	} else if record.Version != transactionRecordVersion {
+		return nil, errors.New("open transaction: unsupported record version")
+	}
+	if !record.complete() {
 		return nil, errors.New("open transaction: incomplete or unsupported record")
 	}
 	if !time.Now().Before(record.ExpiresAt) {
@@ -148,6 +169,7 @@ func (c *TransactionCipher) Open(browserID, state string, sealed []byte) (*Autho
 		}
 	}
 	return &AuthorizationTransaction{
+		Flow:                 record.Flow,
 		AuthorizationContext: AuthorizationContext{Identity: identity, AuthorizationServer: record.AuthorizationServer},
 		ClientID:             record.ClientID,
 		ClientSigningKeyID:   record.ClientSigningKeyID,

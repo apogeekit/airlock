@@ -45,14 +45,22 @@ func TestPendingLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tx, err := model.NewAuthorizationTransaction(
-		&model.AuthorizationContext{
-			Identity:            model.Identity{DID: "did:web:example.com", PDS: "https://pds.example"},
-			AuthorizationServer: model.AuthorizationServerMetadata{Issuer: "https://issuer.example", TokenEndpoint: "https://issuer.example/token"},
-		},
-		&model.ClientMetadata{ClientID: "https://client.example/metadata", RedirectURIs: []string{"https://client.example/callback"}, Scope: "atproto", JWKS: model.JWKS{Keys: []model.JWK{{Kid: "verified-key"}}}},
-		"atproto",
-	)
+	server := model.AuthorizationServerMetadata{
+		Issuer: "https://issuer.example", TokenEndpoint: "https://issuer.example/token",
+		PromptValuesSupported: []string{"create"},
+	}
+	client := &model.ClientMetadata{
+		ClientID: "https://client.example/metadata", RedirectURIs: []string{"https://client.example/callback"},
+		Scope: "atproto", JWKS: model.JWKS{Keys: []model.JWK{{Kid: "verified-key"}}},
+	}
+	handle, err := model.NewHandle("example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := model.NewAuthorizationTransaction(&model.AuthorizationContext{
+		Identity:            model.Identity{Handle: handle, DID: "did:web:example.com", PDS: "https://pds.example"},
+		AuthorizationServer: server,
+	}, client, client.Scope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +71,34 @@ func TestPendingLogins(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkRecord(t, dbB, tx)
+	t.Run("signup in the same browser", func(t *testing.T) {
+		signup, err := model.NewSignupTransaction(server, client, client.Scope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := signup.DPoPNonces().Set(server.TokenEndpoint, "record-nonce"); err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Save(ctx, "browser-A", signup); err != nil {
+			t.Fatal(err)
+		}
+		checkRecord(t, dbB, signup)
+		got, err := b.Take(ctx, "browser-A", signup.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Flow != storage.FlowSignUp || got.AuthorizationContext.Identity != (model.Identity{}) ||
+			got.AuthorizationContext.AuthorizationServer.Issuer != server.Issuer ||
+			!got.DPoPKey().Equal(signup.DPoPKey()) || got.PKCE != signup.PKCE {
+			t.Fatal("signup bindings did not survive cross-pool storage")
+		}
+		if nonce, err := got.DPoPNonces().Get(server.TokenEndpoint); err != nil || nonce != "record-nonce" {
+			t.Error("signup lost its PAR nonce")
+		}
+		if _, err := a.Take(ctx, "browser-A", signup.State); !errors.Is(err, storage.ErrLoginNotFound) {
+			t.Fatalf("replayed signup: %v", err)
+		}
+	})
 	for _, other := range []string{"browser-A", "browser-B"} {
 		if err := b.Save(ctx, other, tx); !errors.Is(err, storage.ErrDuplicateState) {
 			t.Fatalf("duplicate save: %v", err)
