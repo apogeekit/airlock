@@ -56,17 +56,8 @@ func (c *Client) StartAuthorization(
 	scope string,
 	sessionID string,
 ) (string, error) {
-	if err := ctx.Err(); err != nil {
+	if err := c.validateStart(ctx, scope, sessionID); err != nil {
 		return "", err
-	}
-	if c.metadata == nil {
-		return "", errors.New("start authorization: client requires WithAuthorization")
-	}
-	if strings.TrimSpace(sessionID) == "" {
-		return "", errors.New("start authorization: session ID is required")
-	}
-	if err := c.metadata.ValidateRequestedScope(scope); err != nil {
-		return "", fmt.Errorf("start authorization: %w", err)
 	}
 
 	// Discover validates the handle before any DNS or HTTP request.
@@ -78,12 +69,47 @@ func (c *Client) StartAuthorization(
 	if err != nil {
 		return "", fmt.Errorf("start authorization: %w", err)
 	}
-	par, err := c.pushAuthorizationRequest(ctx, transaction, c.signingKey, handle)
+	return c.pushAndSave(ctx, transaction, sessionID, handle)
+}
+
+func (c *Client) StartSignup(ctx context.Context, origin, scope, sessionID string) (string, error) {
+	if err := c.validateStart(ctx, scope, sessionID); err != nil {
+		return "", err
+	}
+	server, err := c.discoverProvider(ctx, origin)
+	if err != nil {
+		return "", fmt.Errorf("start signup: %w", err)
+	}
+	transaction, err := model.NewSignupTransaction(*server, c.metadata, scope)
+	if err != nil {
+		return "", fmt.Errorf("start signup: %w", err)
+	}
+	return c.pushAndSave(ctx, transaction, sessionID, "")
+}
+
+func (c *Client) validateStart(ctx context.Context, scope, sessionID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.metadata == nil {
+		return errors.New("start authorization: client requires WithAuthorization")
+	}
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("start authorization: session ID is required")
+	}
+	if err := c.metadata.ValidateRequestedScope(scope); err != nil {
+		return fmt.Errorf("start authorization: %w", err)
+	}
+	return nil
+}
+
+func (c *Client) pushAndSave(ctx context.Context, transaction *model.AuthorizationTransaction, sessionID, loginHint string) (string, error) {
+	par, err := c.pushAuthorizationRequest(ctx, transaction, c.signingKey, loginHint)
 	if err != nil {
 		return "", fmt.Errorf("start authorization: %w", err)
 	}
 	redirectURL, err := buildAuthorizationURL(
-		authorization.AuthorizationServer.AuthorizationEndpoint,
+		transaction.AuthorizationContext.AuthorizationServer.AuthorizationEndpoint,
 		transaction.ClientID,
 		par.RequestURI,
 	)

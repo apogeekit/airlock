@@ -43,7 +43,7 @@ func nilStore(store any) bool {
 	return false
 }
 
-// WithAuthorization enables StartAuthorization and CompleteAuthorization with
+// WithAuthorization enables sign-in, signup and callback handling with
 // the app's published metadata, its matching private signing key and a shared
 // transaction store. Do not modify the signing key while the client is in use.
 func WithAuthorization(
