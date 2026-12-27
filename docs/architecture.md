@@ -3,15 +3,15 @@
 ## What Airlock supports
 
 Airlock implements the confidential web-client flow of the
-[AT Protocol OAuth profile](https://atproto.com/specs/oauth). The login
-input is a handle. Supported identity methods are `did:plc` and hostname-only
-`did:web`. The client uses authorization code with S256 PKCE, pushed
+[AT Protocol OAuth profile](https://atproto.com/specs/oauth). Start sign-in
+with a handle or signup with a provider origin. Supported identity methods
+are `did:plc` and hostname-only `did:web`. The client uses authorization code with S256 PKCE, pushed
 authorization requests (PAR), ES256 private-key JWT assertions, DPoP,
 issuer checking and optional refresh tokens. The public metadata includes
 one inline P-256 public key.
 
 Airlock does not implement native or public clients, localhost client IDs,
-direct DID or authorization-server login, implicit or password grants,
+direct DID login, generic issuer login, implicit or password grants,
 dynamic registration, remote revocation, multi-key signing or background
 refresh. XRPC handles JSON queries and procedures on the account's PDS.
 Blob streams, subscriptions and arbitrary service proxy headers are outside
@@ -43,6 +43,36 @@ For independent lookups, `identity.ResolveHandle` checks the forward link,
 `identity.ResolveDID` fetches the matching document and `identity.Resolve`
 verifies both directions. `discovery.Discover` adds OAuth metadata validation.
 These APIs need no application key or session stores.
+
+## From provider to verified account
+
+1. **Choose a provider.** Pass a PDS or shared entryway HTTPS origin, such
+   as `https://bsky.social`, to `StartSignup`. Omit credentials, paths,
+   queries, fragments and the default port. A trailing root slash is fine.
+2. **Discover the issuer.** Airlock looks for protected resource metadata
+   and follows its single advertised authorization server. An HTTP 404 at
+   the resource endpoint allows direct authorization server discovery on
+   the provider origin. Malformed or conflicting metadata stops the attempt.
+3. **Request signup.** The validated server must advertise `create` in
+   `prompt_values_supported`. Otherwise Airlock returns `ErrSignupUnsupported`
+   before PAR. Airlock pushes [`prompt=create`](https://openid.net/specs/openid-connect-prompt-create-1_0.html)
+   without a `login_hint`. It binds the issuer and the usual browser, state,
+   PKCE and DPoP values. The redirect adds only `client_id` and `request_uri`.
+4. **Verify the account.** After checking the callback issuer and exchanging
+   the code, Airlock resolves the token's `sub` as a DID and checks the
+   document ID. The document's PDS can differ from the starting provider.
+   Its protected resource metadata is mandatory. Airlock fetches the
+   advertised server's metadata again and requires an exact match with the
+   initiating issuer, following the [identity authentication rules](https://atproto.com/specs/oauth#identity-authentication).
+5. **Verify the handle.** The DID document must claim a handle that resolves
+   back to the same DID under the usual DNS and HTTPS checks. If verification
+   fails, Airlock consumes the attempt without saving a session. If the
+   provider already created the account, the user can retry by handle once
+   its records are available.
+
+The same `CompleteAuthorization` and `LoginResult` serve both flows.
+The provider can authorize an existing account. Use the verified DID to
+find or provision the application user.
 
 ## Sessions and XRPC
 

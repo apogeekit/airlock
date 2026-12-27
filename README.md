@@ -1,9 +1,9 @@
 # Airlock
 
-Airlock adds AT Protocol sign-in to Go web applications. A user enters a
-handle and approves your app on their authorization server. Your handler
-receives a verified account DID and an opaque reference for future API calls.
-Airlock keeps OAuth credentials on the server.
+Airlock adds AT Protocol sign-in and signup to Go web applications. Users
+can sign in with a handle or start account creation with a hosting provider.
+Your handler receives a verified account DID and an opaque reference for
+future API calls. Airlock keeps OAuth credentials on the server.
 
 ## Features and limits
 
@@ -14,7 +14,7 @@ Airlock keeps OAuth credentials on the server.
   and optional PostgreSQL stores for pending logins and OAuth sessions.
 
 This is a pre-release API. The web app requires a public HTTPS hostname.
-Public or native clients, direct DID or issuer login, remote grant revocation
+Public or native clients, direct DID login, generic issuer login, remote grant revocation
 and binary XRPC are outside this release. See [protocol support](docs/architecture.md)
 and [interoperability checks](docs/interop.md). The [changelog](CHANGELOG.md)
 summarizes the release candidate.
@@ -28,13 +28,14 @@ Install the pre-release API from your application's Go module.
 go get github.com/apogeekit/airlock@1602aa1
 ```
 
-To run the example from this checkout, skip the module setup and follow
-[Getting started](docs/getting-started.md).
+The pinned revision predates signup. To try `StartSignup`, use
+[this checkout in your module](CONTRIBUTING.md#trying-local-changes-in-another-module)
+or run the included example using [Getting started](docs/getting-started.md).
 
 ## Quick start
 
 Create one client at startup with your persistent P-256 signing key.
-This requests the default `atproto` scope for sign-in.
+This requests the default `atproto` scope for both flows.
 
 ```go
 import (
@@ -72,8 +73,26 @@ if err != nil {
 http.Redirect(w, r, redirect, http.StatusSeeOther)
 ```
 
-At `GET /oauth/callback`, retrieve the same browser ID and pass the original
-query. Airlock saves the new OAuth session before returning success.
+For signup, let the user select a provider and pass its HTTPS origin. A
+provider must advertise `create` in `prompt_values_supported`. You can offer
+another provider or handle sign-in when signup is unavailable. The handler
+below uses the standard `errors` package.
+
+```go
+redirect, err := oauth.StartSignup(r.Context(), "https://bsky.social", browserID)
+if errors.Is(err, airlock.ErrSignupUnsupported) {
+    http.Error(w, "Choose another hosting provider.", http.StatusBadRequest)
+    return
+}
+if err != nil {
+    http.Error(w, "Could not start signup", http.StatusBadRequest)
+    return
+}
+http.Redirect(w, r, redirect, http.StatusSeeOther)
+```
+
+Both flows use `GET /oauth/callback`. Retrieve the same browser ID and pass
+the original query. Airlock saves the OAuth session before returning success.
 
 ```go
 login, err := oauth.CompleteAuthorization(r.Context(), airlock.Callback{
@@ -84,14 +103,20 @@ if err != nil {
     http.Error(w, "Start sign-in again", http.StatusBadRequest)
     return
 }
-// Link login.Account.DID to the local user and store login.SessionID
-// in the new authenticated application session.
+// Look up the local user by login.Account.DID and store login.SessionID
+// in a fresh authenticated application session.
 ```
+
+**AT Protocol accounts and application users are separate.** The provider
+handles registration, passwords, verification, CAPTCHA and invite codes.
+It may authenticate an existing account even after `StartSignup`. Look up
+the verified DID first. Create a local user only if the DID is new to the
+app and your registration policy allows it. See [signup verification](docs/architecture.md#from-provider-to-verified-account).
 
 ## Working example
 
-The [six-route web app](examples/web/) includes key loading, form protection,
-cookies, metadata, sign-in, an authenticated account request and local logout.
+The [web app](examples/web/) includes key loading, form protection, cookies,
+metadata, sign-in, signup, an authenticated account request and local logout.
 Follow its [setup instructions](examples/web/README.md), then run
 `go run ./examples/web`.
 
@@ -100,9 +125,10 @@ Follow its [setup instructions](examples/web/README.md), then run
 | Operation | Use |
 | --- | --- |
 | `New(Config)` | Create a full client with refresh and atomic PDS nonce support. |
-| `NewSignIn(Config)` | Use a basic session store for sign-in without XRPC. |
+| `NewSignIn(Config)` | Use a basic session store for sign-in and signup without XRPC. |
 | `MetadataHandler()` | Serve the configured public document. |
 | `StartAuthorization(ctx, handle, browserID)` | Start a login and obtain the redirect URL. |
+| `StartSignup(ctx, providerOrigin, browserID)` | Request signup at a supporting PDS or entryway and obtain the redirect URL. |
 | `CompleteAuthorization(ctx, Callback)` | Consume a pending login and return `*LoginResult`. |
 | `GetSession(ctx, sessionID)` | Return `*Account` after any necessary refresh. |
 | `Query` and `Procedure` | Make a JSON GET or POST to the verified PDS. |

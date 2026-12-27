@@ -7,7 +7,12 @@ a local user. A handle is a mutable display value. Require the intended local
 user to be authenticated before linking an additional identity. Keep the app's
 permissions, session lifetime and account-linking rules under app control.
 
-Keep one unpredictable browser ID across pending sign-ins in the same
+Offer signup only for providers you want to support. If you restrict
+providers, enforce that list in the handler too. A successful signup
+callback can identify a returning user. Check the verified DID before
+creating an application user or granting access.
+
+Keep one unpredictable browser ID across pending sign-ins and signups in the same
 browser. Pass the raw callback query unchanged. Airlock uses OAuth state
 to distinguish attempts. A failed callback must leave the shared browser
 binding available to other tabs. Rotate the application session on success
@@ -17,7 +22,7 @@ An existing session middleware can store `login.SessionID` on the server.
 The example uses a dedicated `__Host-` cookie with `Secure`, `HttpOnly`,
 `Path=/`, no Domain and `SameSite=Lax` so the browser sends the pending ID
 on a top-level GET callback. See [cookie attributes](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie).
-Protect login and logout forms against cross-site submissions. Restrict return
+Protect sign-in, signup and logout forms against cross-site submissions. Restrict return
 destinations to trusted local routes. Clear local references at logout and
 arrange cleanup of abandoned OAuth grants in storage.
 

@@ -2,11 +2,15 @@
 
 ## Unreleased · v0.1.0 candidate
 
-Airlock provides confidential AT Protocol OAuth sign-in and authenticated
+Airlock provides confidential AT Protocol OAuth sign-in, signup and authenticated
 JSON XRPC for Go 1.26 web applications.
 
 - Create a concrete client with `airlock.New` and publish its configured
   client metadata with `MetadataHandler`.
+- Use `StartSignup` on either client with providers advertising `prompt=create`.
+  Airlock verifies the returned DID, PDS, issuer and handle before saving
+  a session. [Upgrade callback handlers](docs/migration.md#enabling-signup)
+  before enabling signup.
 - Receive a verified account and a fresh, persisted session ID on callback.
   Keep credentials out of application handlers.
 - Resolve identities and discover providers independently through `identity`
@@ -24,5 +28,5 @@ This changes the pre-release import paths and method signatures. Follow
 [the migration guide](docs/migration.md) and [deployment checklist](docs/deployment.md).
 
 [Interoperability checks](docs/interop.md) cover live discovery and a local
-reference-PDS sign-in, refresh, authenticated account request and logout.
-Hosted browser sign-in remains unverified.
+reference-PDS signup, sign-in, refresh, authenticated account request and
+logout. Hosted browser authorization remains unverified.

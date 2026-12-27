@@ -1,5 +1,19 @@
 # Interoperability checks
 
+## Signup verified on 2026-12-27
+
+| Surface | Result | Boundary |
+| --- | --- | --- |
+| Public entryway | Airlock found no protected resource document at `https://bsky.social` (HTTP 404), then verified [authorization server metadata](https://bsky.social/.well-known/oauth-authorization-server) advertising `create`. | Read-only discovery. No hosted signup or consent. |
+| Registration | The [reference PDS](https://github.com/bluesky-social/atproto/tree/main/packages/pds) 0.7.2 with OAuth provider 0.30.1 accepted PAR after a nonce challenge, registered a dedicated account, and completed consent and code exchange. Airlock verified its `did:plc`, account PDS, issuer and handle. | Local provider, private TLS, test routing and a local PLC directory fixture serving the provider's creation operation. |
+| Session and refresh | With `atproto` scope and an eight-second access token lifetime, `/me` returned the expected DID and handle both immediately and after refresh. Logout cleared the session. | The web example ran with in-memory stores and again with both PostgreSQL 17 stores. |
+| Existing account | The same account authorized through a fresh signup request and through handle sign-in. Both returned the original DID. | A command-line client submitted forms and called the provider's signup, sign-in and consent routes. Browser JavaScript and public email delivery were outside this run. |
+
+The local test used Go 1.26.12 and Node 24.22.3. A temporary Go build
+overlay routed HTTPS to loopback and supplied the PostgreSQL stores for
+the database run. The [offline flow tests](../flow_test.go) also exercise a
+shared entryway where the account lives on a different PDS.
+
 ## Verified locally on 2026-12-18
 
 | Surface | Result | Boundary |
@@ -25,6 +39,13 @@ identity and metadata endpoints. Ordinary tests skip this network check.
 AIRLOCK_TEST_HANDLE=bsky.app go test -count=1 -run TestLiveDiscovery -v ./discovery
 ```
 
+To check signup support without starting authorization or creating an account,
+set the provider's HTTPS origin.
+
+```sh
+AIRLOCK_TEST_SIGNUP_PROVIDER=https://bsky.social go test -count=1 -run TestLiveSignupDiscovery -v ./internal/client
+```
+
 ## Browser and hosted-provider checklist
 
 Use a dedicated test account and the [web example](getting-started.md).
@@ -32,13 +53,15 @@ Record the date, provider or implementation version, granted scope and
 pass/fail result. Exclude credentials, callback URLs and request bodies.
 
 1. Fetch the metadata on its public HTTPS URL without a cookie or redirect.
-2. Sign in with a handle. Check the consent screen's client origin and
-   requested scope. Verify the resulting account against the test DID.
+2. Choose a supporting provider and select **Sign up**. Complete registration
+   with a dedicated account. Check the client origin and requested scope on
+   the consent screen. Verify the resulting DID, handle and account PDS.
 3. Open `/me`. Confirm an authenticated request returns the expected account.
 4. Leave the server running beyond token expiry and open `/me` again. Confirm
    the same account and a successful refresh using status-only diagnostics.
 5. Sign out, then request `/me` again. It should redirect to the home page.
-6. Start over, decline consent and verify no authenticated session appears.
+6. Sign in by handle. Verify that the DID matches the one returned at signup.
+   Sign out, decline a fresh request and check that no session appears.
    Repeat with another PDS implementation when available.
 
 The [cross-instance test](../deployment_test.go) and [PostgreSQL
