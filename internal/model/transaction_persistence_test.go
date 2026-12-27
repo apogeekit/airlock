@@ -133,7 +133,9 @@ func TestTransactionCipherLegacySignIn(t *testing.T) {
 	if err := json.Unmarshal(plaintext, &record); err != nil {
 		t.Fatal(err)
 	}
-	record["version"] = json.RawMessage("1")
+	if string(record["version"]) != "1" || string(record["flow"]) != `"signin"` {
+		t.Fatal("sign-in must remain readable by version 1 instances")
+	}
 	delete(record, "flow")
 	for _, handle := range []string{`"alice.example.com"`, `""`} {
 		record["handle"] = json.RawMessage(handle)
@@ -216,8 +218,8 @@ func TestTransactionCipherRejectsIncompleteAndExpiredRecords(t *testing.T) {
 	}{
 		{"version", func(r *transactionRecord) { r.Version++ }, false},
 		{"unknown flow", func(r *transactionRecord) { r.Flow = "other" }, false},
-		{"missing flow", func(r *transactionRecord) { r.Flow = "" }, false},
-		{"signup with identity", func(r *transactionRecord) { r.Flow = FlowSignUp }, false},
+		{"missing flow", func(r *transactionRecord) { r.Version, r.Flow = 2, "" }, false},
+		{"signup with identity", func(r *transactionRecord) { r.Version, r.Flow = 2, FlowSignUp }, false},
 		{"signin missing handle", func(r *transactionRecord) { r.Handle = "" }, false},
 		{"signin missing DID", func(r *transactionRecord) { r.DID = "" }, false},
 		{"signin missing PDS", func(r *transactionRecord) { r.PDS = "" }, false},
@@ -279,6 +281,8 @@ func TestTransactionCipherRequiresCompleteLogin(t *testing.T) {
 		}
 	}
 	for _, change := range []func(*AuthorizationTransaction){
+		func(p *AuthorizationTransaction) { p.Flow = "" },
+		func(p *AuthorizationTransaction) { p.Flow = "unknown" },
 		func(p *AuthorizationTransaction) { p.dpopKey = nil },
 		func(p *AuthorizationTransaction) { p.dpopNonces = nil },
 		func(p *AuthorizationTransaction) { p.ClientSigningKeyID = "" },

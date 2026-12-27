@@ -27,7 +27,12 @@ func NewTransactionCipher(key []byte) (*TransactionCipher, error) {
 	return &TransactionCipher{aead: aead}, nil
 }
 
-const transactionRecordVersion = 2
+// Keep sign-ins readable by older instances during rolling deployments.
+// Only signup needs a format without an expected account.
+const (
+	signInRecordVersion = 1
+	signUpRecordVersion = 2
+)
 
 type transactionRecord struct {
 	Version             int                         `json:"version"`
@@ -48,12 +53,18 @@ type transactionRecord struct {
 
 func (r transactionRecord) complete() bool {
 	switch r.Flow {
+	case "":
+		// Original version 1 records had no flow field and allowed an
+		// omitted handle. They always bound a DID and PDS.
+		if r.Version != signInRecordVersion || r.DID == "" || r.PDS == "" {
+			return false
+		}
 	case FlowSignIn:
-		if r.DID == "" || r.PDS == "" || (r.Version != 1 && r.Handle == "") {
+		if r.Version != signInRecordVersion || r.DID == "" || r.PDS == "" || r.Handle == "" {
 			return false
 		}
 	case FlowSignUp:
-		if r.Handle != "" || r.DID != "" || r.PDS != "" {
+		if r.Version != signUpRecordVersion || r.Handle != "" || r.DID != "" || r.PDS != "" {
 			return false
 		}
 	default:
@@ -101,7 +112,6 @@ func (c *TransactionCipher) Seal(browserID string, transaction *AuthorizationTra
 	defer clear(key)
 	identity := transaction.AuthorizationContext.Identity
 	record := transactionRecord{
-		Version:             transactionRecordVersion,
 		Flow:                transaction.Flow,
 		Handle:              identity.Handle.String(),
 		DID:                 identity.DID,
@@ -115,6 +125,12 @@ func (c *TransactionCipher) Seal(browserID string, transaction *AuthorizationTra
 		ExpiresAt:           transaction.ExpiresAt.UTC(),
 		DPoPKey:             key,
 		DPoPNonces:          transaction.dpopNonces.clone().byOrigin,
+	}
+	switch transaction.Flow {
+	case FlowSignIn:
+		record.Version = signInRecordVersion
+	case FlowSignUp:
+		record.Version = signUpRecordVersion
 	}
 	if !record.complete() {
 		return nil, errors.New("seal transaction: incomplete transaction")
@@ -144,15 +160,11 @@ func (c *TransactionCipher) Open(browserID, state string, sealed []byte) (*Autho
 		return nil, errors.New("open transaction: invalid record")
 	}
 	defer clear(record.DPoPKey)
-	// Version 1 only supported sign-in and allowed an omitted handle. Never
-	// interpret a missing account binding as a request to start signup.
-	if record.Version == 1 && record.Flow == "" {
-		record.Flow = FlowSignIn
-	} else if record.Version != transactionRecordVersion {
-		return nil, errors.New("open transaction: unsupported record version")
-	}
 	if !record.complete() {
 		return nil, errors.New("open transaction: incomplete or unsupported record")
+	}
+	if record.Flow == "" {
+		record.Flow = FlowSignIn
 	}
 	if !time.Now().Before(record.ExpiresAt) {
 		return nil, ErrLoginNotFound
