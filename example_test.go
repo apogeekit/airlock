@@ -49,6 +49,22 @@ func ExampleLoginResult() {
 	// LoginResult{redacted}
 }
 
+func ExampleClient_StartSignup() {
+	// Supply the configured client and the browser ID from the protected form.
+	start := func(w http.ResponseWriter, r *http.Request, oauth *airlock.Client, browserID string) {
+		redirect, err := oauth.StartSignup(r.Context(), "https://bsky.social", browserID)
+		switch {
+		case errors.Is(err, airlock.ErrSignupUnsupported):
+			http.Error(w, "Choose another hosting provider.", http.StatusBadRequest)
+		case err != nil:
+			http.Error(w, "Could not start signup.", http.StatusBadGateway)
+		default:
+			http.Redirect(w, r, redirect, http.StatusSeeOther)
+		}
+	}
+	_ = start
+}
+
 func ExampleClient_GetSession() {
 	// A fresh memory store simulates a restart that lost a previous login.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

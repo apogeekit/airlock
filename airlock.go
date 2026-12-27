@@ -9,11 +9,11 @@ import (
 	"github.com/apogeekit/airlock/storage"
 )
 
-// Client supports sign-in, session management and authenticated XRPC.
+// Client supports sign-in, signup, session management and authenticated XRPC.
 // A client returned by New is safe for concurrent use.
 type Client struct{ *oauthClient }
 
-// SignInClient supports sign-in and local sessions without XRPC.
+// SignInClient supports sign-in, signup and local sessions without XRPC.
 type SignInClient struct{ *oauthClient }
 
 type oauthClient struct {
@@ -37,7 +37,7 @@ func New(config Config) (*Client, error) {
 }
 
 // NewSignIn accepts a basic storage.SessionStore for applications that only
-// need sign-in. Without storage.RefreshableSessionStore, users must sign in
+// need authentication. Without storage.RefreshableSessionStore, users must sign in
 // again when their access token expires.
 func NewSignIn(config Config) (*SignInClient, error) {
 	c, err := newOAuthClient(config, httpclient.NewHttpClient(nil), net.DefaultResolver)
