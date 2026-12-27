@@ -6,6 +6,7 @@ recovery action first.
 
 | Signal | Recommended response |
 | --- | --- |
+| `ErrSignupUnsupported` | The server does not advertise `prompt=create`. Offer a different provider or sign-in by handle. |
 | `ErrLoginNotFound` | The pending login is missing, expired, mismatched or consumed. Start again. |
 | `*AuthorizationError` | A validated callback reported a denial or another OAuth error. Offer a fresh sign-in. |
 | `ErrRefreshUncertain` | The authorization server may have spent the refresh token. Block reuse and initiate a new login. |

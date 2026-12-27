@@ -24,6 +24,7 @@ const (
 
 type oauthClient interface {
 	StartAuthorization(context.Context, string, string) (string, error)
+	StartSignup(context.Context, string, string) (string, error)
 	CompleteAuthorization(context.Context, airlock.Callback) (*airlock.LoginResult, error)
 	GetSession(context.Context, string) (*airlock.Account, error)
 	Query(context.Context, string, string, url.Values) (json.RawMessage, error)
@@ -39,8 +40,8 @@ var pages = template.Must(template.New("pages").Parse(`
 {{define "home"}}<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>Sign in with AT Protocol</title>
-<h1>Sign in with AT Protocol</h1>
+<title>Airlock · AT Protocol</title>
+<h1>AT Protocol account</h1>
 {{with .Account}}
 <p>Signed in as <strong>{{.Handle}}</strong></p>
 <p><a href="/me">View your account</a></p>
@@ -49,10 +50,19 @@ var pages = template.Must(template.New("pages").Parse(`
 <button>Sign out</button>
 </form>
 {{else}}
+<h2>Sign in</h2>
 <form method="post" action="/login">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <label>Handle <input name="handle" placeholder="alice.bsky.social" required maxlength="253"></label>
 <button>Sign in</button>
+</form>
+<h2>Create an account</h2>
+<p>Choose a hosting provider or enter its HTTPS address. You’ll finish signup on the provider’s site.</p>
+<form method="post" action="/signup">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Hosting provider <input type="url" name="provider" list="providers" value="https://bsky.social" required maxlength="512"></label>
+<datalist id="providers"><option value="https://bsky.social">Bluesky</option></datalist>
+<button>Sign up</button>
 </form>
 {{end}}
 </html>{{end}}
@@ -71,7 +81,9 @@ func (a *webApp) routes() http.Handler {
 	originProtection := http.NewCrossOriginProtection()
 	mux.HandleFunc("GET /{$}", a.home)
 	mux.Handle("GET /oauth/client-metadata.json", a.metadata)
-	mux.Handle("POST /login", originProtection.Handler(http.HandlerFunc(a.login)))
+	start := originProtection.Handler(http.HandlerFunc(a.start))
+	mux.Handle("POST /login", start)
+	mux.Handle("POST /signup", start)
 	mux.HandleFunc("GET /oauth/callback", a.callback)
 	mux.HandleFunc("GET /me", a.me)
 	mux.Handle("POST /logout", originProtection.Handler(http.HandlerFunc(a.logout)))
@@ -153,7 +165,7 @@ func checkForm(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func (a *webApp) login(w http.ResponseWriter, r *http.Request) {
+func (a *webApp) start(w http.ResponseWriter, r *http.Request) {
 	if !checkForm(w, r) {
 		return
 	}
@@ -161,21 +173,40 @@ func (a *webApp) login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	handle := strings.TrimSpace(r.PostForm.Get("handle"))
-	if handle == "" || len(handle) > 253 {
-		http.Error(w, "Enter a valid handle.", http.StatusBadRequest)
-		return
-	}
 	id := cookieValue(r, pendingCookie)
 	if id == "" {
 		// Only the login page establishes the binding, so stale tabs cannot race to replace it.
-		http.Error(w, "Sign-in form expired. Open the home page and try again.", http.StatusForbidden)
+		http.Error(w, "Form expired. Open the home page and try again.", http.StatusForbidden)
 		return
 	}
-	redirect, err := a.oauth.StartAuthorization(r.Context(), handle, id)
-	if err != nil {
-		http.Error(w, "Could not start sign-in. Check the handle and try again.", http.StatusBadRequest)
-		return
+	var redirect string
+	var err error
+	if r.URL.Path == "/signup" {
+		provider := strings.TrimSpace(r.PostForm.Get("provider"))
+		if provider == "" || len(provider) > 512 {
+			http.Error(w, "Enter a hosting provider’s HTTPS address.", http.StatusBadRequest)
+			return
+		}
+		redirect, err = a.oauth.StartSignup(r.Context(), provider, id)
+		if errors.Is(err, airlock.ErrSignupUnsupported) {
+			http.Error(w, "This provider does not offer OAuth signup. Choose another provider or sign in with a handle.", http.StatusBadRequest)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Could not start signup. Check the provider address and try again.", http.StatusBadRequest)
+			return
+		}
+	} else {
+		handle := strings.TrimSpace(r.PostForm.Get("handle"))
+		if handle == "" || len(handle) > 253 {
+			http.Error(w, "Enter a valid handle.", http.StatusBadRequest)
+			return
+		}
+		redirect, err = a.oauth.StartAuthorization(r.Context(), handle, id)
+		if err != nil {
+			http.Error(w, "Could not start sign-in. Check the handle and try again.", http.StatusBadRequest)
+			return
+		}
 	}
 	// Renew the binding for the newest attempt. Each OAuth state expires independently.
 	setCookie(w, pendingCookie, id, pendingMaxAge)

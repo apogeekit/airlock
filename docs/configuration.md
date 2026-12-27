@@ -35,8 +35,8 @@ uses an origin without a prefix and mounts its routes at the site root.
 
 | Constructor | Session store | Methods |
 | --- | --- | --- |
-| `New` | `airlock.SessionStore` combines `storage.RefreshableSessionStore` and `storage.PDSNonceStore`. | Sign-in, account lookup, local logout, metadata and JSON XRPC |
-| `NewSignIn` | `storage.SessionStore` suffices. Refresh works if the store also implements `storage.RefreshableSessionStore`. | Sign-in, account lookup, local logout and metadata |
+| `New` | `airlock.SessionStore` combines `storage.RefreshableSessionStore` and `storage.PDSNonceStore`. | Sign-in, signup, account lookup, local logout, metadata and JSON XRPC |
+| `NewSignIn` | `storage.SessionStore` suffices. Refresh works if the store also implements `storage.RefreshableSessionStore`. | Sign-in, signup, account lookup, local logout and metadata |
 
 Use `airlock.MemoryStores()` to allocate both stores for one process. For
 custom backends, supply `airlock.Stores{Transactions: pending, Sessions: sessions}`.

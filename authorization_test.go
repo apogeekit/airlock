@@ -21,6 +21,30 @@ type recordReader interface {
 
 var _ recordReader = (*airlock.Client)(nil)
 
+func TestSignupClientsValidateBeforeDiscovery(t *testing.T) {
+	config := configForTest(t)
+	full, err := airlock.New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basic, err := airlock.NewSignIn(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type signupClient interface {
+		StartSignup(context.Context, string, string) (string, error)
+		CompleteAuthorization(context.Context, airlock.Callback) (*airlock.LoginResult, error)
+	}
+	for _, c := range []signupClient{full, basic} {
+		if redirect, err := c.StartSignup(t.Context(), "https://host.example", " "); err == nil || redirect != "" {
+			t.Fatal("started signup without a browser binding")
+		}
+		if redirect, err := c.StartSignup(t.Context(), "alice.example.com", "browser"); err == nil || redirect != "" || errors.Is(err, airlock.ErrSignupUnsupported) {
+			t.Fatal("expected an invalid origin error for a handle")
+		}
+	}
+}
+
 func TestHandlerValuesOmitCredentials(t *testing.T) {
 	const secret = "private-browser-reference"
 	login := airlock.LoginResult{SessionID: secret, Account: airlock.Account{DID: "did:web:alice.example.com"}}

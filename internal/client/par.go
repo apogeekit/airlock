@@ -34,8 +34,15 @@ func buildPARRequestFactory(
 			"code_challenge":        {transaction.PKCE.Challenge},
 			"code_challenge_method": {"S256"},
 		}
-		if loginHint != "" {
-			form.Set("login_hint", loginHint)
+		switch transaction.Flow {
+		case model.FlowSignIn:
+			if loginHint != "" {
+				form.Set("login_hint", loginHint)
+			}
+		case model.FlowSignUp:
+			form.Set("prompt", "create")
+		default:
+			return nil, errors.New("unknown authorization flow")
 		}
 		endpoint := transaction.AuthorizationContext.AuthorizationServer.PushedAuthorizationRequestEndpoint
 		return newOAuthFormRequest(ctx, endpoint, form, transaction, signingKey)

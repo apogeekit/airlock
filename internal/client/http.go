@@ -24,6 +24,8 @@ type clientAssertionSigner interface {
 	SignClientAssertion(*ecdsa.PrivateKey, time.Time) (string, error)
 }
 
+var errMetadataNotFound = errors.New("OAuth metadata not found (HTTP 404)")
+
 // newOAuthFormRequest adds private_key_jwt authentication to one attempt's form.
 func newOAuthFormRequest(
 	ctx context.Context,
@@ -66,6 +68,9 @@ func (c *Client) fetchOAuthMetadata(ctx context.Context, endpoint string) ([]byt
 	}
 	defer resp.Body.Close()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errMetadataNotFound
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected HTTP status %s", resp.Status)
 	}

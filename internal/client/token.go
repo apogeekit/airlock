@@ -52,8 +52,21 @@ func (c *Client) exchangeAuthorizationCode(
 	if code == "" {
 		return nil, errors.New("exchange authorization code: code is required")
 	}
-	if transaction.RedirectURI == "" || transaction.PKCE.Verifier == "" || transaction.AuthorizationContext.Identity.DID == "" {
+	auth := &transaction.AuthorizationContext
+	if transaction.RedirectURI == "" || transaction.PKCE.Verifier == "" {
 		return nil, errors.New("exchange authorization code: incomplete authorization transaction")
+	}
+	switch transaction.Flow {
+	case model.FlowSignIn:
+		if auth.Identity.DID == "" {
+			return nil, errors.New("exchange authorization code: sign-in requires an expected DID")
+		}
+	case model.FlowSignUp:
+		if auth.Identity != (model.Identity{}) {
+			return nil, errors.New("exchange authorization code: unexpected signup identity")
+		}
+	default:
+		return nil, errors.New("exchange authorization code: unknown authorization flow")
 	}
 
 	ctx, cancel := context.WithDeadline(ctx, transaction.ExpiresAt)
@@ -67,7 +80,13 @@ func (c *Client) exchangeAuthorizationCode(
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
-	if err := tokens.ValidateSubject(transaction.AuthorizationContext.Identity.DID); err != nil {
+	if transaction.Flow == model.FlowSignUp {
+		identity, err := c.verifySignupIdentity(ctx, tokens.Subject, auth.AuthorizationServer.Issuer)
+		if err != nil {
+			return nil, fmt.Errorf("verify signup identity: %w", err)
+		}
+		auth.Identity = *identity
+	} else if err := tokens.ValidateSubject(auth.Identity.DID); err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}
 	return tokens, nil

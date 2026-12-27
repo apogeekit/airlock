@@ -230,7 +230,7 @@ func TestStartAuthorization(t *testing.T) {
 			if redirect != wantURL {
 				t.Fatal("redirect did not contain exactly the discovered endpoint, client_id and request_uri")
 			}
-			if form.Get("login_hint") != handle || form.Get("scope") != scope {
+			if form.Get("login_hint") != handle || form.Has("prompt") || form.Get("scope") != scope {
 				t.Error("PAR did not use the requested handle and scope")
 			}
 			var claims model.ClientAssertionClaims
@@ -331,5 +331,65 @@ func TestStartAuthorizationPARDeadline(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestStartSignup(t *testing.T) {
+	const issuer = "https://issuer.example"
+	metadata, key := testClientCredentials(t)
+	store := &recordingTransactionStore{}
+	var attempts int
+	var state string
+	par := func(req *http.Request) (*http.Response, error) {
+		attempts++
+		form := req.PostForm
+		if form.Get("prompt") != "create" || form.Has("login_hint") || form.Get("scope") != "atproto" ||
+			form.Get("state") == "" || form.Get("code_challenge_method") != "S256" || form.Get("code_challenge") == "" {
+			t.Fatal("invalid signup PAR")
+		}
+		var claims model.ClientAssertionClaims
+		verifyJWTClaims(t, form.Get("client_assertion"), &key.PublicKey, &claims)
+		if claims.Audience != issuer || req.Header.Get("DPoP") == "" {
+			t.Fatal("missing proof or wrong assertion audience")
+		}
+		if attempts == 1 {
+			state = form.Get("state")
+			return dpopResponse(http.StatusBadRequest, "challenge", io.NopCloser(strings.NewReader(dpopChallenge))), nil
+		}
+		if state != form.Get("state") {
+			t.Fatal("signup state changed during nonce retry")
+		}
+		return dpopResponse(http.StatusCreated, "latest", io.NopCloser(strings.NewReader(parResponseJSON))), nil
+	}
+	client := newAuthorizationTestClient(t, signupServerMetadataJSON(issuer), par, WithAuthorization(metadata, key, store))
+	redirect, err := client.StartSignup(t.Context(), "https://pds.example", "atproto", "browser")
+	if err != nil || attempts != 2 || store.saves != 1 {
+		t.Fatalf("signup returned %v after %d PAR calls and %d saves", err, attempts, store.saves)
+	}
+	if redirect != "https://auth.example/authorize?client_id="+url.QueryEscape(metadata.ClientID)+
+		"&request_uri="+url.QueryEscape("urn:ietf:params:oauth:request_uri:abc123") {
+		t.Fatal("expected only client_id and request_uri on the redirect")
+	}
+	tx, err := store.Take(t.Context(), "browser", state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.Flow != model.FlowSignUp || tx.AuthorizationContext.Identity != (model.Identity{}) ||
+		tx.AuthorizationContext.AuthorizationServer.Issuer != issuer {
+		t.Fatal("signup should bind only the issuer before authorization")
+	}
+}
+
+func TestUnsupportedSignupStopsBeforePAR(t *testing.T) {
+	metadata, key := testClientCredentials(t)
+	store := &recordingTransactionStore{}
+	client := newAuthorizationTestClient(t, authorizationServerMetadataJSON("https://issuer.example"),
+		func(*http.Request) (*http.Response, error) {
+			t.Fatal("unexpected PAR")
+			return nil, nil
+		}, WithAuthorization(metadata, key, store))
+	redirect, err := client.StartSignup(t.Context(), "https://pds.example", "atproto", "browser")
+	if redirect != "" || !errors.Is(err, model.ErrSignupUnsupported) || store.saves != 0 {
+		t.Fatalf("unsupported signup returned %v and saved %d transactions", err, store.saves)
 	}
 }

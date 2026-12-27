@@ -70,10 +70,12 @@ the full URL and a `redirect_uris` entry ending in `/oauth/callback`.
 Do not follow redirects during this check. The document should show only
 public key material. See the [metadata requirements](https://atproto.com/specs/oauth).
 
-## 5. Sign in
+## 5. Sign in or sign up
 
-Open the public HTTPS home page, enter your handle without an `@`, and
-approve the request on the provider's site. Back on the home page, check
+Open the public HTTPS home page. Enter your handle without an `@` to sign
+in, or choose a [compatible hosting provider](architecture.md#from-provider-to-verified-account)
+and select **Sign up**. Complete registration or sign-in and approve the
+request on the provider's site. Back on the home page, check
 the account handle, open **View your account** and compare the displayed
 DID to your account. Sign out and revisit `/me` to confirm the session ended.
 

@@ -35,7 +35,15 @@ func (c *oauthClient) StartAuthorization(ctx context.Context, handle, browserID 
 	return c.core.StartAuthorization(ctx, handle, c.scope, browserID)
 }
 
-// CompleteAuthorization consumes a pending login and saves the resulting
+// StartSignup requests account creation at a PDS or entryway HTTPS origin.
+// It returns ErrSignupUnsupported if the server does not advertise prompt=create.
+// Pass the same browserID to CompleteAuthorization. An existing account can
+// also authorize the app, so look up the verified DID before creating a user.
+func (c *oauthClient) StartSignup(ctx context.Context, providerOrigin, browserID string) (string, error) {
+	return c.core.StartSignup(ctx, providerOrigin, c.scope, browserID)
+}
+
+// CompleteAuthorization consumes a pending sign-in or signup and saves the resulting
 // OAuth session under a fresh random ID. A failed exchange or save requires
 // a new login. The caller controls cookies and the post-login redirect.
 func (c *oauthClient) CompleteAuthorization(ctx context.Context, callback Callback) (*LoginResult, error) {

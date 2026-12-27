@@ -26,6 +26,7 @@ type AuthorizationServerMetadata struct {
 	TokenEndpoint                              string   `json:"token_endpoint"`
 	PushedAuthorizationRequestEndpoint         string   `json:"pushed_authorization_request_endpoint"`
 	ScopesSupported                            []string `json:"scopes_supported"`
+	PromptValuesSupported                      []string `json:"prompt_values_supported,omitempty"`
 	ResponseTypesSupported                     []string `json:"response_types_supported"`
 	GrantTypesSupported                        []string `json:"grant_types_supported"`
 	CodeChallengeMethodsSupported              []string `json:"code_challenge_methods_supported"`
@@ -40,6 +41,7 @@ type AuthorizationServerMetadata struct {
 
 func (m AuthorizationServerMetadata) clone() AuthorizationServerMetadata {
 	m.ScopesSupported = slices.Clone(m.ScopesSupported)
+	m.PromptValuesSupported = slices.Clone(m.PromptValuesSupported)
 	m.ResponseTypesSupported = slices.Clone(m.ResponseTypesSupported)
 	m.GrantTypesSupported = slices.Clone(m.GrantTypesSupported)
 	m.CodeChallengeMethodsSupported = slices.Clone(m.CodeChallengeMethodsSupported)
@@ -87,6 +89,7 @@ func (m AuthorizationServerMetadata) validate() error {
 		required []string
 	}{
 		{"scopes_supported", m.ScopesSupported, []string{atprotoScope}},
+		{"prompt_values_supported", m.PromptValuesSupported, nil},
 		{"response_types_supported", m.ResponseTypesSupported, []string{"code"}},
 		{"grant_types_supported", m.GrantTypesSupported, []string{"authorization_code", "refresh_token"}},
 		{"code_challenge_methods_supported", m.CodeChallengeMethodsSupported, []string{"S256"}},

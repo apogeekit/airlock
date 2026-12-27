@@ -238,6 +238,9 @@ func TestExchangeAuthorizationCodeInvalidInput(t *testing.T) {
 	expired.ExpiresAt = time.Now()
 	missingVerifier.PKCE.Verifier = ""
 	missingAccount.AuthorizationContext.Identity.DID = ""
+	unknown, boundSignup := *tx, *tx
+	unknown.Flow = ""
+	boundSignup.Flow = model.FlowSignUp
 	invalidEndpoint, wrongKey := *tx, *tx
 	invalidEndpoint.AuthorizationContext.AuthorizationServer.TokenEndpoint = "http://auth.example/token"
 	wrongKey.ClientSigningKeyID = "different-key"
@@ -251,6 +254,8 @@ func TestExchangeAuthorizationCodeInvalidInput(t *testing.T) {
 		{"missing code", tx, ""},
 		{"missing verifier", &missingVerifier, "code"},
 		{"missing account", &missingAccount, "code"},
+		{"unknown flow", &unknown, "code"},
+		{"signup with expected DID", &boundSignup, "code"},
 		{"insecure endpoint", &invalidEndpoint, "code"},
 		{"different signing key", &wrongKey, "code"},
 	} {

@@ -23,7 +23,8 @@ type TokenResponse struct {
 }
 
 // ParseTokenResponse validates a DPoP token response without exposing credentials
-// in errors. The caller must bind Subject to the account that started the login.
+// in errors. The caller must verify Subject against the expected DID or
+// independently verify the subject's authorization server for signup.
 func ParseTokenResponse(data []byte) (*TokenResponse, error) {
 	fields, err := decodeJSONObject(data)
 	if err != nil || fields["error"] != nil {

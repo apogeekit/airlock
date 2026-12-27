@@ -42,6 +42,11 @@ func (s encryptedLogins) Take(_ context.Context, browser, state string) (*storag
 }
 
 func TestLoginAcrossInstances(t *testing.T) {
+	t.Run("sign-in", func(t *testing.T) { testLoginAcrossInstances(t, (*testProvider).start) })
+	t.Run("signup", func(t *testing.T) { testLoginAcrossInstances(t, (*testProvider).signup) })
+}
+
+func testLoginAcrossInstances(t *testing.T, start func(*testProvider, *Client) Callback) {
 	var rows sync.Map
 	key := make([]byte, 32)
 	rand.Read(key)
@@ -57,7 +62,7 @@ func TestLoginAcrossInstances(t *testing.T) {
 	}
 	one, two := instance(), instance()
 	ctx := t.Context()
-	callback := p.start(one)
+	callback := start(p, one)
 	wrong := callback
 	wrong.BrowserID = "different browser"
 	if _, err := two.CompleteAuthorization(ctx, wrong); !errors.Is(err, ErrLoginNotFound) {

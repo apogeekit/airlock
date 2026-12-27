@@ -17,7 +17,7 @@ The [first integration notes](workshop-18a.md) explain the changes.
 | `APP_ENV=development` or `APP_ENV=test` | Opt into `Config.AllowTestHandles` only when needed. HTTP endpoints remain disallowed. |
 
 `airlock.New` requires refresh coordination and atomic nonce writes.
-For sign-in without XRPC, use `airlock.NewSignIn` with a basic session store.
+For sign-in and signup without XRPC, use `airlock.NewSignIn` with a basic session store.
 
 Existing stores and pending-login tables require no changes. To opt into
 `postgres.NewSessionStore`, apply [sessions.sql](../storage/postgres/sessions.sql)
@@ -44,6 +44,24 @@ type RecordReader interface {
 
 var _ RecordReader = (*airlock.Client)(nil)
 ```
+
+## Enabling signup
+
+Both clients now accept `StartSignup(ctx, providerOrigin, browserID)`. Keep
+passing the handle to `StartAuthorization` for sign-in. Reuse the existing
+callback and look up the application user by `LoginResult.Account.DID`.
+The provider may authorize an account that already exists.
+
+Upgrade all callback handlers before offering signup. Encrypted sign-ins
+remain readable by old and new instances. The new reader treats untagged
+version 1 records as sign-ins and requires the original DID and PDS.
+Signup uses version 2 and requires an upgraded reader. An older instance
+can consume a signup transaction and fail to open it.
+
+The PostgreSQL schema and session format are unchanged. Custom transaction
+stores should preserve `Flow` and allow a pending signup to have an empty
+identity. Adapters using [the transaction cipher](storage.md#implementing-another-transaction-store)
+get this behavior automatically.
 
 ## Enabling a session lifetime
 

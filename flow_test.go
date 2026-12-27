@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/apogeekit/airlock/internal/httpclient"
 	"github.com/apogeekit/airlock/storage"
@@ -25,7 +27,15 @@ type testProvider struct {
 	t                      *testing.T
 	state, scope           string
 	proofHeader, challenge string
-	exchanges              int
+	exchanges, refreshes   int
+	standalone             bool
+}
+
+func (p *testProvider) accountPDS() string {
+	if p.standalone {
+		return "https://auth.example"
+	}
+	return "https://pds.example"
 }
 
 func (p *testProvider) LookupTXT(_ context.Context, name string) ([]string, error) {
@@ -48,11 +58,16 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 		body = `{"id":"did:web:alice.example.com","alsoKnownAs":["at://alice.example.com"],
 			"service":[{"id":"#atproto_pds","type":"AtprotoPersonalDataServer","serviceEndpoint":"https://pds.example"}]}`
 		body = strings.ReplaceAll(body, "alice.example.com", r.URL.Host)
-	case "https://pds.example/.well-known/oauth-protected-resource":
-		body = `{"resource":"https://pds.example","authorization_servers":["https://auth.example"]}`
+		body = strings.Replace(body, "https://pds.example", p.accountPDS(), 1)
+	case p.accountPDS() + "/.well-known/oauth-protected-resource":
+		body = `{"resource":"` + p.accountPDS() + `","authorization_servers":["https://auth.example"]}`
+	case "https://auth.example/.well-known/oauth-protected-resource":
+		// A shared entryway has no resource metadata of its own.
+		resp.StatusCode = http.StatusNotFound
 	case "https://auth.example/.well-known/oauth-authorization-server":
 		body = `{
 			"issuer":"https://auth.example","authorization_endpoint":"https://auth.example/authorize",
+			"prompt_values_supported":["login","create"],
 			"token_endpoint":"https://auth.example/token","pushed_authorization_request_endpoint":"https://auth.example/par",
 			"scopes_supported":["atproto","transition:generic"],"response_types_supported":["code"],
 			"grant_types_supported":["authorization_code","refresh_token"],"code_challenge_methods_supported":["S256"],
@@ -70,6 +85,16 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 		resp.StatusCode = http.StatusCreated
 		body = `{"request_uri":"urn:example:par","expires_in":90}`
 	case "https://auth.example/token":
+		if r.PostFormValue("grant_type") == "refresh_token" {
+			p.refreshes++
+			header, _, _ := strings.Cut(r.Header.Get("DPoP"), ".")
+			if header != p.proofHeader || r.PostFormValue("refresh_token") != "refresh-secret" {
+				p.t.Fatal("refresh lost the DPoP key or refresh token")
+			}
+			body = `{"token_type":"DPoP","access_token":"rotated","refresh_token":"rotated-refresh",
+				"expires_in":3600,"scope":"atproto","sub":"did:web:alice.example.com"}`
+			break
+		}
 		p.exchanges++
 		verifier := r.PostFormValue("code_verifier")
 		digest := sha256.Sum256([]byte(verifier))
@@ -85,8 +110,12 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		body = `{"token_type":"DPoP","access_token":"access-secret","refresh_token":"refresh-secret",
 			"expires_in":3600,"scope":"atproto","sub":"did:web:alice.example.com"}`
-	case "https://pds.example/xrpc/com.atproto.server.getSession":
-		if r.Header.Get("Authorization") != "DPoP access-secret" || r.Header.Get("DPoP") == "" {
+	case p.accountPDS() + "/xrpc/com.atproto.server.getSession":
+		want := "DPoP access-secret"
+		if p.refreshes > 0 {
+			want = "DPoP rotated"
+		}
+		if r.Header.Get("Authorization") != want || r.Header.Get("DPoP") == "" {
 			p.t.Fatal("XRPC request did not use the persisted credentials")
 		}
 		body = `{"did":"did:web:alice.example.com"}`
@@ -95,6 +124,56 @@ func (p *testProvider) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	resp.Body = io.NopCloser(strings.NewReader(body))
 	return resp, nil
+}
+
+func (p *testProvider) signup(c *Client) Callback {
+	p.t.Helper()
+	redirect, err := c.StartSignup(p.t.Context(), "https://auth.example", "browser")
+	if err != nil || !strings.HasPrefix(redirect, "https://auth.example/authorize?") || p.state == "" {
+		p.t.Fatalf("could not start signup: %v", err)
+	}
+	q := url.Values{"iss": {"https://auth.example"}, "state": {p.state}, "code": {"code-value"}}
+	return Callback{BrowserID: "browser", RawQuery: q.Encode()}
+}
+
+func TestSignupSessionAndRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		standalone bool
+	}{
+		{"standalone PDS", true},
+		{"shared entryway", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				p := &testProvider{t: t, standalone: tc.standalone}
+				c := p.client(testConfig(t))
+				login, err := c.CompleteAuthorization(ctx, p.signup(c))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := Account{DID: "did:web:alice.example.com", Handle: "alice.example.com", PDS: p.accountPDS(), Scope: "atproto"}
+				if login.Account != want || login.SessionID == "" {
+					t.Fatal("signup returned an unverified account or empty session")
+				}
+				for i := range 2 {
+					if i == 1 {
+						time.Sleep(time.Hour)
+					}
+					if _, err := c.Query(ctx, login.SessionID, "com.atproto.server.getSession", nil); err != nil {
+						t.Fatal(err)
+					}
+					if p.exchanges != 1 || p.refreshes != i {
+						t.Fatalf("got %d exchanges and %d refreshes", p.exchanges, p.refreshes)
+					}
+				}
+				if account, err := c.GetSession(ctx, login.SessionID); err != nil || *account != want {
+					t.Fatalf("verified account changed on refresh: %v", err)
+				}
+			})
+		})
+	}
 }
 
 func (p *testProvider) client(config Config) *Client {

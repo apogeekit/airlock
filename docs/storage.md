@@ -151,6 +151,11 @@ Implement `storage.TransactionStore`. Methods must be safe for concurrent
 callers on different instances. Return `*storage.StorageError` for backend
 failures, keeping private details in its cause.
 
+Preserve `tx.Flow`. A `storage.FlowSignIn` transaction carries the verified
+handle, DID and PDS. For `storage.FlowSignUp`, the authorization server is
+known but all three identity fields are empty until callback verification.
+Use the same browser and state binding for both flows.
+
 1. Create a `storage.NewTransactionCipher(transactionKey)` once per process.
 2. On `Save(ctx, browserID, tx)`, call `cipher.Seal(browserID, tx)`. Save the
    opaque bytes with the lookup digests and `tx.ExpiresAt`. Honor the context
