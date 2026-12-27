@@ -3,6 +3,8 @@ package airlock
 import "github.com/apogeekit/airlock/internal/model"
 
 var (
+	// ErrSignupUnsupported means the provider does not advertise prompt=create.
+	ErrSignupUnsupported = model.ErrSignupUnsupported
 	// ErrLoginNotFound indicates a missing, expired or already consumed login.
 	ErrLoginNotFound = model.ErrLoginNotFound
 	// ErrReauthenticationRequired calls for a new authorization flow.

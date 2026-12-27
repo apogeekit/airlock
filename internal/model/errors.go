@@ -34,6 +34,7 @@ func ParseXRPCError(status int, data []byte) *XRPCError {
 }
 
 var (
+	ErrSignupUnsupported        = errors.New("authorization server does not advertise account creation")
 	ErrLoginNotFound            = errors.New("pending login not found or expired")
 	ErrSessionExpired           = errors.New("session access token expired")
 	ErrReauthenticationRequired = errors.New("reauthentication required")
