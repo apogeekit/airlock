@@ -327,15 +327,34 @@ func TestRejectsInvalidFormsAndCredentials(t *testing.T) {
 func TestRejectsCrossOriginPosts(t *testing.T) {
 	fake := &fakeOAuth{}
 	handler := (&webApp{oauth: fake, metadata: http.NotFoundHandler()}).routes()
-	for _, path := range []string{"/login", "/signup", "/logout"} {
-		w := httptest.NewRecorder()
-		r := httptest.NewRequest("POST", "https://app.example"+path, strings.NewReader("csrf=abc&handle=alice.example"))
-		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		r.Header.Set("Sec-Fetch-Site", "cross-site")
-		r.AddCookie(&http.Cookie{Name: csrfCookie, Value: "abc"})
-		handler.ServeHTTP(w, r)
-		if w.Code != http.StatusForbidden {
-			t.Errorf("%s accepted a cross-origin request with a matching CSRF token", path)
+	home := testRequest(t, handler, "GET", "/", nil)
+	csrf := responseCookie(t, home, csrfCookie)
+	browser := responseCookie(t, home, pendingCookie)
+	for _, tc := range []struct {
+		path   string
+		form   url.Values
+		cookie *http.Cookie
+	}{
+		{"/login", url.Values{"handle": {"alice.example.com"}}, browser},
+		{"/signup", url.Values{"provider": {"https://host.example"}}, browser},
+		{"/logout", url.Values{}, &http.Cookie{Name: sessionCookie, Value: authenticatedID}},
+	} {
+		tc.form.Set("csrf", csrf.Value)
+		post := func(site string) int {
+			r := httptest.NewRequest("POST", "https://app.example"+tc.path, strings.NewReader(tc.form.Encode()))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("Sec-Fetch-Site", site)
+			r.AddCookie(csrf)
+			r.AddCookie(tc.cookie)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return w.Code
+		}
+		if got := post("same-origin"); got != http.StatusSeeOther {
+			t.Errorf("%s same-origin POST returned %d, want 303", tc.path, got)
+		}
+		if got := post("cross-site"); got != http.StatusForbidden {
+			t.Errorf("%s cross-site POST returned %d, want 403", tc.path, got)
 		}
 	}
 }
