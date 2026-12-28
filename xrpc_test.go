@@ -36,9 +36,16 @@ func TestBinaryXRPCValidation(t *testing.T) {
 		check(data, "", err)
 	}
 	const nsid = "com.example.upload"
-	for _, limit := range []int64{-1, 0, airlock.MaxBinarySize + 1, math.MaxInt64} {
+	for _, limit := range []int64{math.MinInt64, -1, 0, math.MaxInt, math.MaxInt64} {
 		check(c.Download(t.Context(), "id", "com.example.read", nil, limit))
 		post(nsid, "image/png", []byte{1}, limit)
+	}
+	// The largest valid limit leaves room to read one extra byte.
+	if _, _, err := c.Download(t.Context(), "id", "com.example.read", nil, math.MaxInt-1); !errors.Is(err, airlock.ErrReauthenticationRequired) {
+		t.Errorf("valid download limit should reach the session store: %v", err)
+	}
+	if _, err := c.Upload(t.Context(), "id", nsid, "image/png", []byte{1}, math.MaxInt-1); !errors.Is(err, airlock.ErrReauthenticationRequired) {
+		t.Errorf("valid upload limit should reach the session store: %v", err)
 	}
 	for _, invalid := range []string{
 		"", "image", "image/*", "*/*", "image/png, text/html",

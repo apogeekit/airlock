@@ -5,15 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode"
 )
-
-// MaxBinarySize caps the input or output buffered by a binary XRPC call.
-const MaxBinarySize = 64 << 20 // 64 MiB
 
 func (c *Client) Download(ctx context.Context, sessionID, nsid string, params url.Values, maxBytes int64) ([]byte, string, error) {
 	if !validBinaryLimit(maxBytes) {
@@ -37,7 +35,8 @@ func (c *Client) Upload(ctx context.Context, sessionID, nsid, contentType string
 }
 
 func validBinaryLimit(maxBytes int64) bool {
-	return maxBytes > 0 && maxBytes <= MaxBinarySize
+	// The buffer and readLimitedResponseBody's one extra byte must fit in int.
+	return maxBytes > 0 && maxBytes < math.MaxInt
 }
 
 func validBinaryContentType(value string) bool {

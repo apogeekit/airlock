@@ -122,10 +122,14 @@ error after a procedure can leave its outcome unknown. See
 
 The [blob example](../example_test.go) uses `Upload` to send a PNG for a
 JSON blob reference and `Download` to read it from a Space. Both calls
-buffer data in memory. Set a positive limit up to `airlock.MaxBinarySize`
-(64 MiB) for the upload body or download. Airlock checks the declared
-download length when present and reads at most one extra byte to detect
-overflow.
+buffer data in memory. Choose a positive `maxBytes` for each call based
+on the application's memory budget, the Lexicon and the provider. The
+example allows 2 MiB per PNG. Airlock does not query the PDS for its limit.
+
+The limit must be less than `math.MaxInt` on the target platform.
+Airlock checks the upload size before copying the body. For downloads
+it checks the declared length when present and reads at most one extra
+byte to detect overflow.
 
 Set a context deadline to budget the entire transfer, including retries.
 Without one, each request times out after ten seconds. The default transport

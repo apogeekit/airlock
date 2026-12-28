@@ -33,8 +33,9 @@ func TestBinaryXRPC(t *testing.T) {
 	)
 	// Exercise both directions above the JSON limit, including non-UTF-8.
 	payload := bytes.Repeat([]byte{0x00, 0xff}, maxXRPCResponseSize/2+1)
-	limit := int64(len(payload))
-	ref := fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":"%s"},"mimeType":"image/png","size":%d}}`, cid, limit)
+	const limit = 300 << 20 // The caller's limit is independent of the actual payload size.
+	size := int64(len(payload))
+	ref := fmt.Sprintf(`{"blob":{"$type":"blob","ref":{"$link":"%s"},"mimeType":"image/png","size":%d}}`, cid, size)
 	ctx := t.Context()
 	ids := map[string]bool{}
 	var original *model.Session
@@ -73,7 +74,7 @@ func TestBinaryXRPC(t *testing.T) {
 		attempts++
 		next := fmt.Sprintf("pds-%d", attempts)
 		if attempts <= 3 {
-			if req.Method != "POST" || req.URL.String() != xrpcPDS+"/xrpc/"+uploadBlob || req.ContentLength != limit ||
+			if req.Method != "POST" || req.URL.String() != xrpcPDS+"/xrpc/"+uploadBlob || req.ContentLength != size ||
 				req.Header.Get("Accept") != "application/json" || req.Header.Get("Content-Type") != "image/png" || !bytes.Equal(payload, input) {
 				t.Fatal("changed upload request")
 			}
@@ -95,7 +96,7 @@ func TestBinaryXRPC(t *testing.T) {
 		}
 		resp := dpopResponse(200, next, io.NopCloser(bytes.NewReader(payload)))
 		resp.Header.Set("Content-Type", "image/png")
-		resp.ContentLength = limit
+		resp.ContentLength = size
 		return resp, nil
 	}
 	c, store, original := xrpcClient(t, transport)

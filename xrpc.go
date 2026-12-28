@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/url"
-
-	"github.com/apogeekit/airlock/internal/client"
 )
 
 // Query makes an authenticated XRPC GET to the session's verified PDS.
@@ -21,16 +19,15 @@ func (c *Client) Procedure(ctx context.Context, sessionID, nsid string, body jso
 	return c.core.Procedure(ctx, sessionID, nsid, body)
 }
 
-// MaxBinarySize (64 MiB) is the largest per-call byte limit for [Client.Upload]
-// and [Client.Download]. Both methods buffer the binary payload in memory.
-const MaxBinarySize = client.MaxBinarySize
-
 // Download runs an authenticated XRPC query on the session's verified PDS
 // and returns the binary response body and its Content-Type. The GET
 // request uses params as query parameters. Pass nil if none are needed.
 //
-// Choose the Lexicon NSID and a maxBytes limit from 1 to [MaxBinarySize]
-// in application code. Download requires HTTP 200 with identity encoding.
+// Choose the Lexicon NSID and maxBytes in application code. Download buffers
+// the body in memory. The limit must be positive and less than [math.MaxInt]
+// so one extra byte can be read to detect an oversized body.
+//
+// Download requires HTTP 200 with identity encoding.
 // Treat the bytes and media type, including parameters, as untrusted.
 // On error, Download returns no bytes or content type.
 //
@@ -43,8 +40,10 @@ func (c *Client) Download(ctx context.Context, sessionID, nsid string, params ur
 // Upload sends raw bytes to an authenticated XRPC procedure on the session's
 // verified PDS. It returns the JSON reply or nil for an empty success.
 //
-// Choose the Lexicon NSID and a maxBytes limit from 1 to [MaxBinarySize]
-// in application code. Authorize and bound the input before buffering it.
+// Choose the Lexicon NSID and maxBytes in application code. The limit
+// must be positive and less than [math.MaxInt].
+// Authorize and bound the input before buffering it. Upload checks the
+// limit before copying the body for possible challenge retries.
 // The POST requires a nonempty body and a concrete media type in contentType.
 // Upload sets Content-Length to len(body).
 //
