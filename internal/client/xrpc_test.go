@@ -435,41 +435,71 @@ func testAmbiguousProcedure(t *testing.T, call func(*Client) (json.RawMessage, e
 
 func TestXRPCInFlightSessionChange(t *testing.T) {
 	t.Run("query", func(t *testing.T) {
-		testInFlightSessionChange(t, func(c *Client) (json.RawMessage, error) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
 			return c.Query(t.Context(), "id", xrpcQuery, nil)
 		})
 	})
 	t.Run("upload", func(t *testing.T) {
-		testInFlightSessionChange(t, func(c *Client) (json.RawMessage, error) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
 			return c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		})
+	})
+	t.Run("download", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
+			data, typ, err := c.QueryBytes(t.Context(), "id", spaceBlob, nil, 10)
+			if typ != "" {
+				t.Error("returned a media type from the superseded login")
+			}
+			return data, err
 		})
 	})
 }
 
-func testInFlightSessionChange(t *testing.T, call func(*Client) (json.RawMessage, error)) {
+type xrpcReadFunc func([]byte) (int, error)
+
+func (f xrpcReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func testInFlightSessionChange(t *testing.T, call func(*Client) ([]byte, error)) {
 	for _, tc := range []struct {
-		name      string
-		replace   bool
-		status    int
-		challenge string
+		name       string
+		replace    bool
+		status     int
+		challenge  string
+		duringRead bool
 	}{
-		{"logout during success", false, 200, ""},
-		{"logout during nonce challenge", false, 401, nonceChallenge},
-		{"new login before invalid token", true, 401, tokenChallenge},
-		{"new login before success", true, 200, ""},
+		{"logout before success", false, 200, "", false},
+		{"logout during nonce challenge", false, 401, nonceChallenge, false},
+		{"new login before invalid token", true, 401, tokenChallenge, false},
+		{"new login before success", true, 200, "", false},
+		{"logout during read", false, 200, "", true},
+		{"new login during read", true, 200, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			started, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			body := &trackedMetadataBody{Reader: strings.NewReader("{}")}
+			pause := func() {
+				close(started)
+				<-release
+			}
+			if tc.duringRead {
+				// Signal after the payload arrives, before the final EOF.
+				body.Reader = io.MultiReader(body.Reader, xrpcReadFunc(func([]byte) (int, error) {
+					pause()
+					return 0, io.EOF
+				}))
+			}
 			c, store, original := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
 				if calls.Add(1) > 1 {
 					return nil, errors.New("retried after session changed")
 				}
-				close(started)
-				<-release
+				if !tc.duringRead {
+					pause()
+				}
 				resp := dpopResponse(tc.status, "stale", body)
+				resp.ContentLength = -1
 				resp.Header.Set("WWW-Authenticate", tc.challenge)
 				return resp, nil
 			})

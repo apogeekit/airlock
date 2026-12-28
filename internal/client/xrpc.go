@@ -110,20 +110,19 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 		if err != nil {
 			return xrpcResult{}, err
 		}
-		// Buffer downloads before the atomic login check so a logout or
-		// replacement during the read discards the bytes. Challenges and
-		// errors always take the normal, separately bounded XRPC path.
-		download := req.isDownload() && resp.StatusCode >= 200 && resp.StatusCode < 300
+		// Read successful replies before the atomic login check so a logout
+		// or replacement during the read discards the entire result.
+		success := resp.StatusCode >= 200 && resp.StatusCode < 300
 		var result xrpcResult
-		if download {
-			result, err = readBinaryResponse(resp, req.binaryLimit)
+		if success {
+			result, err = req.readSuccess(resp)
 		}
 		// Persist before retrying so logout or a replacement login stops the replay.
 		if storeErr := store.UpdatePDSNonce(ctx, sessionID, session, resp.Header.Get("DPoP-Nonce")); storeErr != nil {
 			resp.Body.Close()
 			return xrpcResult{}, fmt.Errorf("store PDS nonce: %w", sessionStoreError(storeErr))
 		}
-		if download {
+		if success {
 			resp.Body.Close()
 			return result, err
 		}
@@ -151,30 +150,29 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 			refreshed = true
 			continue
 		}
-		data, err := readXRPCResponse(resp, req.method)
-		return xrpcResult{data: data}, err
+		defer resp.Body.Close()
+		return xrpcResult{}, readXRPCError(resp)
 	}
 }
 
-func readXRPCResponse(resp *http.Response, method string) (json.RawMessage, error) {
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, readXRPCError(resp)
+func (r xrpcRequest) readSuccess(resp *http.Response) (xrpcResult, error) {
+	if r.isDownload() {
+		return readBinaryResponse(resp, r.binaryLimit)
 	}
 	data, err := readLimitedResponseBody(resp.Body, maxXRPCResponseSize)
 	if err != nil {
-		return nil, err
+		return xrpcResult{}, err
 	}
-	if len(data) == 0 && (method == http.MethodPost || resp.StatusCode == http.StatusNoContent) {
-		return nil, nil
+	if len(data) == 0 && (r.method == http.MethodPost || resp.StatusCode == http.StatusNoContent) {
+		return xrpcResult{}, nil
 	}
 	if err := checkJSONContentType(resp); err != nil {
-		return nil, err
+		return xrpcResult{}, err
 	}
 	if !utf8.Valid(data) || !json.Valid(data) {
-		return nil, errors.New("invalid JSON in XRPC response")
+		return xrpcResult{}, errors.New("invalid JSON in XRPC response")
 	}
-	return data, nil
+	return xrpcResult{data: data}, nil
 }
 
 func readXRPCError(resp *http.Response) error {

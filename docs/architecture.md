@@ -110,10 +110,12 @@ created, err := oauth.Procedure(ctx, sessionID, "com.atproto.repo.createRecord",
 
 JSON responses are limited to 1 MiB, with a 64 KiB cap for server errors.
 An empty successful procedure returns nil. Airlock records the PDS nonce
-on the current login before retrying. Only an explicit HTTP 401 DPoP
-challenge can trigger an XRPC retry, at most once for a nonce and once
-for a coordinated refresh. A transport error after a procedure can leave
-its outcome unknown. See [error recovery](errors.md).
+on the current login before retrying or returning a successful reply.
+It discards the reply if the login changes during the read.
+Only an explicit HTTP 401 DPoP challenge can trigger an XRPC retry, at
+most once for a nonce and once for a coordinated refresh. A transport
+error after a procedure can leave its outcome unknown. See
+[error recovery](errors.md).
 
 ## Binary XRPC
 
@@ -122,7 +124,7 @@ PNG for a JSON reply and `QueryBytes` to read it from a Space. Both calls
 buffer data in memory. Set a positive limit up to `airlock.MaxBinarySize`
 (64 MiB) for the upload body or download. Airlock checks the declared
 download length when present and reads at most one extra byte to detect
-overflow. It discards the result if the login changes during the read.
+overflow.
 
 Set a context deadline to budget the entire transfer, including retries.
 Without one, each request times out after ten seconds. The default transport

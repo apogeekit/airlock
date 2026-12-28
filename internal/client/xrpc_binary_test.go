@@ -17,7 +17,6 @@ import (
 
 	"github.com/apogeekit/airlock/internal/httpclient"
 	"github.com/apogeekit/airlock/internal/model"
-	"github.com/apogeekit/airlock/storage"
 )
 
 const (
@@ -279,35 +278,6 @@ func TestBinaryXRPCRejectsRedirect(t *testing.T) {
 		}
 		if calls != 2 || !rejected(getErr) || !rejected(postErr) {
 			t.Errorf("HTTP %d: %d calls, GET %v, POST %v", status, calls, getErr, postErr)
-		}
-	}
-}
-
-func TestBinaryXRPCSessionChange(t *testing.T) {
-	for _, replace := range []bool{false, true} {
-		ctx := t.Context()
-		r, w := io.Pipe()
-		c, store, original := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
-			defer req.Body.Close()
-			resp := dpopResponse(200, "stale", r)
-			resp.ContentLength = -1
-			return resp, nil
-		})
-		want := storage.ErrSessionNotFound
-		changeLogin := func() error { return store.Delete(ctx, "id") }
-		if replace {
-			want = storage.ErrSessionChanged
-			replacement := xrpcSession(t, testDPoPKey(t))
-			replacement.ClientSigningKeyID = original.ClientSigningKeyID
-			changeLogin = func() error { return store.Save(ctx, "id", replacement) }
-		}
-		go func() {
-			_, _ = w.Write([]byte("private"))
-			_ = w.CloseWithError(changeLogin())
-		}()
-		data, typ, err := c.QueryBytes(ctx, "id", spaceBlob, nil, 10)
-		if data != nil || typ != "" || !errors.Is(err, model.ErrReauthenticationRequired) || !errors.Is(err, want) {
-			t.Errorf("accepted superseded response: %v", err)
 		}
 	}
 }
