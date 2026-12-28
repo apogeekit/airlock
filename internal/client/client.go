@@ -83,7 +83,7 @@ func WithAuthorization(
 
 // WithSessionStore enables GetSession and DeleteSession with WithAuthorization.
 // Automatic rotation requires a storage.RefreshableSessionStore.
-// Query and Procedure require a storage.PDSNonceStore.
+// Authenticated XRPC requires a storage.PDSNonceStore.
 func WithSessionStore(store storage.SessionStore) ClientOption {
 	return func(c *Client) error {
 		if nilStore(store) {

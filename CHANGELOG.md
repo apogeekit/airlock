@@ -3,7 +3,7 @@
 ## Unreleased · v0.1.0 candidate
 
 Airlock provides confidential AT Protocol OAuth sign-in, signup and authenticated
-JSON XRPC for Go 1.26 web applications.
+XRPC for Go 1.26 web applications.
 
 - Create a concrete client with `airlock.New` and publish its configured
   client metadata with `MetadataHandler`.
@@ -13,6 +13,7 @@ JSON XRPC for Go 1.26 web applications.
   before enabling signup.
 - Receive a verified account and a fresh, persisted session ID on callback.
   Keep credentials out of application handlers.
+- Upload and download bytes with [binary XRPC](docs/architecture.md#binary-xrpc).
 - Resolve identities and discover providers independently through `identity`
   and `discovery`.
 - Share pending logins and authenticated sessions with independent

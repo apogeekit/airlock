@@ -45,6 +45,10 @@ type RecordReader interface {
 var _ RecordReader = (*airlock.Client)(nil)
 ```
 
+[Binary XRPC](architecture.md#binary-xrpc) is optional. Existing JSON
+interfaces and stores need no changes. Request a new authorization if
+the current grant lacks the permissions you need.
+
 ## Enabling signup
 
 Both clients now accept `StartSignup(ctx, providerOrigin, browserID)`. Keep

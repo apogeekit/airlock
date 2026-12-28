@@ -70,7 +70,7 @@ func (c *Client) pushAuthorizationRequest(
 	ctx, cancel := context.WithDeadline(ctx, transaction.ExpiresAt)
 	defer cancel()
 	build := buildPARRequestFactory(transaction, signingKey, loginHint)
-	resp, err := c.sendDPoPRequest(ctx, transaction.DPoPKey(), transaction.DPoPNonces(), "", build)
+	resp, err := sendDPoPRequest(ctx, c.httpClient.Do, transaction.DPoPKey(), transaction.DPoPNonces(), "", build)
 	if err != nil {
 		return nil, fmt.Errorf("push authorization request: %w", err)
 	}

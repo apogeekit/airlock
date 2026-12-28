@@ -1,5 +1,22 @@
 # Interoperability checks
 
+## Binary XRPC verified locally on 2026-12-28 UTC
+
+Airlock uploaded two PNGs through the [reference PDS](https://github.com/bluesky-social/atproto/tree/main/packages/pds)
+0.7.3 blob handlers with OAuth verifier 0.31.0. The first upload answered
+a DPoP nonce challenge. The PDS returned JSON blob references and refused
+reads before a record referenced each upload. After a fixture linked one
+blob to a Space record and the other to a public record, the matching
+queries returned the original bytes and `image/png`. Neither query could
+read the other blob. Airlock rejected downloads over the caller's limit.
+An `atproto`-only token received HTTP 403 for uploads and Space reads.
+
+The test used Go 1.26.12, Node 24.22.3, private TLS, local routing, a
+disposable SQLite actor store and disk blob storage. Synthetic account
+lookup and locally issued DPoP-bound tokens replaced registration and
+consent. It exercised the account's own Space repository. Hosted grants,
+delegated reads and other PDS implementations remain unverified.
+
 ## Signup verified on 2026-12-27
 
 | Surface | Result | Boundary |

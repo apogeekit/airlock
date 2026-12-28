@@ -13,8 +13,8 @@ one inline P-256 public key.
 Airlock does not implement native or public clients, localhost client IDs,
 direct DID login, generic issuer login, implicit or password grants,
 dynamic registration, remote revocation, multi-key signing or background
-refresh. XRPC handles JSON queries and procedures on the account's PDS.
-Blob streams, subscriptions and arbitrary service proxy headers are outside
+refresh. XRPC handles JSON and buffered binary data on the account's PDS.
+Streaming, subscriptions and arbitrary service proxy headers are outside
 the API.
 
 ## From handle to login
@@ -83,7 +83,7 @@ token retains the previous one. A session without a refresh token remains
 usable until expiry or rejection.
 
 Choose the [Lexicon NSID](https://atproto.com/specs/nsid) in application code.
-A query accepts `url.Values`, including repeated parameters. A procedure
+`Query` accepts `url.Values`, including repeated parameters. `Procedure`
 accepts `json.RawMessage`, or nil when no input is required. Request the
 necessary permissions before sending writes.
 
@@ -110,7 +110,45 @@ created, err := oauth.Procedure(ctx, sessionID, "com.atproto.repo.createRecord",
 
 JSON responses are limited to 1 MiB, with a 64 KiB cap for server errors.
 An empty successful procedure returns nil. Airlock records the PDS nonce
-on the current login before retrying. Only an explicit HTTP 401 DPoP
-challenge can trigger an XRPC retry, at most once for a nonce and once
-for a coordinated refresh. A transport error after a procedure can leave
-its outcome unknown. See [error recovery](errors.md).
+on the current login before reading the body or retrying. After reading
+a successful reply, it reloads the session and discards the reply if
+the login or verified PDS changed.
+Only an explicit HTTP 401 DPoP challenge can trigger an XRPC retry, at
+most once for a nonce and once for a coordinated refresh. A transport
+error after a procedure can leave its outcome unknown. See
+[error recovery](errors.md).
+
+## Binary XRPC
+
+The [blob example](../example_test.go) uses `Upload` to send a PNG for a
+JSON blob reference and `Download` to read it from a Space. Both calls
+buffer data in memory. Choose a positive `maxBytes` for each call based
+on the application's memory budget, the Lexicon and the provider. The
+example allows 2 MiB per PNG. Airlock does not query the PDS for its limit.
+
+The limit must be less than `math.MaxInt` on the target platform.
+Airlock checks the upload size before copying the body. For downloads
+it checks the declared length when present and reads at most one extra
+byte to detect overflow.
+
+Set a context deadline to budget the entire transfer, including retries.
+Without one, each request times out after ten seconds. The default transport
+still limits dialing (including DNS), the TLS handshake and the wait for
+response headers to ten seconds each.
+
+| Operation | Lexicon | Input |
+| --- | --- | --- |
+| Upload | [`com.atproto.repo.uploadBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/repo/uploadBlob.json) | Raw bytes and a media type |
+| Read a public blob | [`com.atproto.sync.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/sync/getBlob.json) | `did`, `cid` |
+| Read a Space blob | [`com.atproto.space.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/space/getBlob.json) | `space` (the Space URI), `repo` (the account DID), `cid` |
+
+Applications authorize access to source bytes, check the
+[`blob` grant](https://atproto.com/specs/permission#blob) and limit input
+before buffering. Verify [blob references](https://atproto.com/specs/blob),
+downloaded bytes and media types before storage or delivery.
+
+Even public reads use the verified PDS and require a DPoP nonce. Airlock
+rejects redirects to external storage. For [Spaces](https://atproto.com/guides/spaces-data),
+use the account's own repository and Space grant. Airlock does not obtain
+delegated credentials. Keep private data out of public caches and never
+fall back to a public query after a denied Space read.

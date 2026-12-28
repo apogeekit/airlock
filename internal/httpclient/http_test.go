@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 type ipResolverFunc func(context.Context, string, string) ([]netip.Addr, error)
@@ -283,6 +284,9 @@ func TestDefaultTransportPolicy(t *testing.T) {
 					t.Fatalf("expected IP rejection, got %v", err)
 				}
 				transport := c.transport.(*http.Transport)
+				if transport.TLSHandshakeTimeout != defaultTimeout || transport.ResponseHeaderTimeout != defaultTimeout {
+					t.Fatal("missing TLS handshake or response header timeout")
+				}
 				if transport == replacement || transport.Proxy != nil || transport.DialContext == nil ||
 					transport.DialTLS != nil || transport.DialTLSContext != nil {
 					t.Fatal("restricted transport inherited global transport settings")
@@ -418,16 +422,24 @@ func TestDialContextCancellationStopsFallback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := NewHttpClient(nil)
-	c.resolver = ipResolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+	var lookupCtx context.Context
+	c.resolver = ipResolverFunc(func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+		lookupCtx = ctx
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > defaultTimeout {
+			t.Error("missing DNS and dial timeout")
+		}
 		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
 	})
 	calls := 0
 	c.dial = func(gotCtx context.Context, _, _ string) (net.Conn, error) {
 		calls++
-		if gotCtx != ctx {
-			t.Error("dial context not propagated")
+		if gotCtx != lookupCtx {
+			t.Error("dial did not share the DNS deadline")
 		}
 		cancel()
+		if gotCtx.Err() != context.Canceled {
+			t.Error("parent cancellation did not reach the dial")
+		}
 		return nil, context.Canceled
 	}
 	if _, err := c.dialContext(ctx, "tcp", "example.com:443"); !errors.Is(err, context.Canceled) || calls != 1 {

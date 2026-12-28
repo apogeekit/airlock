@@ -9,13 +9,14 @@ future API calls. Airlock keeps OAuth credentials on the server.
 
 - Confidential web clients with P-256 keys, verified handle discovery,
   authorization code exchange and refresh token rotation.
-- Authenticated JSON XRPC queries and procedures with DPoP nonce handling.
+- Authenticated JSON XRPC queries and procedures, bounded binary uploads
+  and downloads, and DPoP nonce handling.
 - In-memory stores for development, encrypted records for durable storage
   and optional PostgreSQL stores for pending logins and OAuth sessions.
 
 This is a pre-release API. The web app requires a public HTTPS hostname.
 Public or native clients, direct DID login, generic issuer login, remote grant revocation
-and binary XRPC are outside this release. See [protocol support](docs/architecture.md)
+and streaming XRPC are outside this release. See [protocol support](docs/architecture.md)
 and [interoperability checks](docs/interop.md). The [changelog](CHANGELOG.md)
 summarizes the release candidate.
 
@@ -28,9 +29,9 @@ Install the pre-release API from your application's Go module.
 go get github.com/apogeekit/airlock@1602aa1
 ```
 
-The pinned revision predates signup. To try `StartSignup`, use
+The pinned revision predates signup and binary XRPC. To try these methods, use
 [this checkout in your module](CONTRIBUTING.md#trying-local-changes-in-another-module)
-or run the included example using [Getting started](docs/getting-started.md).
+and see the [executable examples](example_test.go).
 
 ## Quick start
 
@@ -132,6 +133,7 @@ Follow its [setup instructions](examples/web/README.md), then run
 | `CompleteAuthorization(ctx, Callback)` | Consume a pending login and return `*LoginResult`. |
 | `GetSession(ctx, sessionID)` | Return `*Account` after any necessary refresh. |
 | `Query` and `Procedure` | Make a JSON GET or POST to the verified PDS. |
+| `Upload` and `Download` | [Send bytes for a JSON reply or fetch bytes and their media type](docs/architecture.md#binary-xrpc) with an explicit byte limit. |
 | `DeleteSession(ctx, sessionID)` | End one local OAuth session. |
 
 The [identity](identity/) and [discovery](discovery/) packages also work

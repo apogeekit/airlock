@@ -356,6 +356,19 @@ func TestXRPCConcurrentInvalidToken(t *testing.T) {
 }
 
 func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
+	t.Run("JSON", func(t *testing.T) {
+		testAmbiguousProcedure(t, func(c *Client) (json.RawMessage, error) {
+			return c.Procedure(t.Context(), "id", xrpcProcedure, json.RawMessage("{}"))
+		})
+	})
+	t.Run("upload", func(t *testing.T) {
+		testAmbiguousProcedure(t, func(c *Client) (json.RawMessage, error) {
+			return c.Upload(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		})
+	})
+}
+
+func testAmbiguousProcedure(t *testing.T, call func(*Client) (json.RawMessage, error)) {
 	for _, tc := range []struct {
 		name                   string
 		status                 int
@@ -403,7 +416,7 @@ func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
 				}
 				return resp, nil
 			})
-			data, err := c.Procedure(t.Context(), "id", xrpcProcedure, json.RawMessage("{}"))
+			data, err := call(c)
 			if err == nil || data != nil || attempts != tc.wantAttempts || last != nil && !last.closed {
 				t.Fatalf("got %q, %v in %d attempts", data, err, attempts)
 			}
@@ -421,35 +434,78 @@ func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
 }
 
 func TestXRPCInFlightSessionChange(t *testing.T) {
+	t.Run("query", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
+			return c.Query(t.Context(), "id", xrpcQuery, nil)
+		})
+	})
+	t.Run("upload", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
+			return c.Upload(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		})
+	})
+	t.Run("download", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
+			data, typ, err := c.Download(t.Context(), "id", spaceBlob, nil, 10)
+			if typ != "" {
+				t.Error("returned a media type from the superseded login")
+			}
+			return data, err
+		})
+	})
+}
+
+type xrpcReadFunc func([]byte) (int, error)
+
+func (f xrpcReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+func testInFlightSessionChange(t *testing.T, call func(*Client) ([]byte, error)) {
 	for _, tc := range []struct {
-		name      string
-		replace   bool
-		status    int
-		challenge string
+		name       string
+		replace    bool
+		status     int
+		challenge  string
+		duringRead bool
 	}{
-		{"logout during success", false, 200, ""},
-		{"logout during nonce challenge", false, 401, nonceChallenge},
-		{"new login before invalid token", true, 401, tokenChallenge},
-		{"new login before success", true, 200, ""},
+		{"logout before success", false, 200, "", false},
+		{"logout during nonce challenge", false, 401, nonceChallenge, false},
+		{"new login before invalid token", true, 401, tokenChallenge, false},
+		{"new login before success", true, 200, "", false},
+		{"logout during read", false, 200, "", true},
+		{"new login during read", true, 200, "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			started, release := make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			body := &trackedMetadataBody{Reader: strings.NewReader("{}")}
+			pause := func() {
+				close(started)
+				<-release
+			}
+			if tc.duringRead {
+				// Signal after the payload arrives, before the final EOF.
+				body.Reader = io.MultiReader(body.Reader, xrpcReadFunc(func([]byte) (int, error) {
+					pause()
+					return 0, io.EOF
+				}))
+			}
 			c, store, original := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
 				if calls.Add(1) > 1 {
 					return nil, errors.New("retried after session changed")
 				}
-				close(started)
-				<-release
+				if !tc.duringRead {
+					pause()
+				}
 				resp := dpopResponse(tc.status, "stale", body)
+				resp.ContentLength = -1
 				resp.Header.Set("WWW-Authenticate", tc.challenge)
 				return resp, nil
 			})
 			done := make(chan error, 1)
 			go func() {
-				data, err := c.Query(ctx, "id", xrpcQuery, nil)
+				data, err := call(c)
 				if data != nil {
 					t.Error("returned a result from the superseded login")
 				}
@@ -552,6 +608,21 @@ func TestXRPCErrorsAndResponseLimits(t *testing.T) {
 }
 
 func TestXRPCQueryDoesNotReplayProofOnConnectionLoss(t *testing.T) {
+	t.Run("JSON", func(t *testing.T) {
+		testQueryConnectionLoss(t, func(c *Client) error {
+			_, err := c.Query(t.Context(), "id", xrpcQuery, nil)
+			return err
+		})
+	})
+	t.Run("download", func(t *testing.T) {
+		testQueryConnectionLoss(t, func(c *Client) error {
+			_, _, err := c.Download(t.Context(), "id", "com.example.read", nil, 2)
+			return err
+		})
+	})
+}
+
+func testQueryConnectionLoss(t *testing.T, call func(*Client) error) {
 	peers := make(chan string, 3)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		peers <- req.RemoteAddr
@@ -569,10 +640,10 @@ func TestXRPCQueryDoesNotReplayProofOnConnectionLoss(t *testing.T) {
 	if err := store.Save(ctx, "id", s); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Query(ctx, "id", xrpcQuery, nil); err != nil {
+	if err := call(c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Query(ctx, "id", xrpcQuery, nil); err == nil || len(peers) != 2 {
+	if err := call(c); err == nil || len(peers) != 2 {
 		t.Fatalf("connection loss returned %v after %d total requests, want error and two requests", err, len(peers))
 	}
 	if <-peers != <-peers {
@@ -616,6 +687,31 @@ func TestXRPCNonceSurvivesFailedRetry(t *testing.T) {
 	if nonce, _ := s.DPoPNonces().Get(xrpcPDS); nonce != "challenge" {
 		t.Error("lost valid nonce on timeout")
 	}
+}
+
+func TestXRPCNonceSurvivesBodyTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		c, store, _ := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			body := io.NopCloser(xrpcReadFunc(func([]byte) (int, error) {
+				<-req.Context().Done()
+				return 0, req.Context().Err()
+			}))
+			return dpopResponse(200, "rotated", body), nil
+		})
+		if data, err := c.Query(ctx, "id", xrpcQuery, nil); data != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected a timeout without data, got %q, %v", data, err)
+		}
+		s, err := store.Get(t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nonce, _ := s.DPoPNonces().Get(xrpcPDS); nonce != "rotated" {
+			t.Error("lost the nonce received before the body timed out")
+		}
+	})
 }
 
 type failingPDSNonceStore struct {

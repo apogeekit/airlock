@@ -48,8 +48,9 @@ func dispatchFailure(err error) error {
 
 // sendDPoPRequest retries authorization-server nonce challenges once.
 // The caller handles PDS challenges and closes the returned response body.
-func (c *Client) sendDPoPRequest(
+func sendDPoPRequest(
 	ctx context.Context,
+	do func(*http.Request) (*http.Response, error),
 	key *ecdsa.PrivateKey,
 	nonces *model.DPoPNonceStore,
 	accessToken string,
@@ -90,7 +91,7 @@ func (c *Client) sendDPoPRequest(
 			return nil, err
 		}
 
-		resp, err := c.httpClient.Do(req.WithContext(ctx))
+		resp, err := do(req.WithContext(ctx))
 		if err != nil {
 			return nil, dispatchFailure(err)
 		}
