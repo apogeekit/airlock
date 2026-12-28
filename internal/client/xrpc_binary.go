@@ -41,8 +41,11 @@ func validBinaryLimit(maxBytes int64) bool {
 }
 
 func validBinaryContentType(value string) bool {
-	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
-		return false
+	// HTTP permits horizontal tabs in parameter whitespace.
+	for _, r := range value {
+		if r != '\t' && unicode.IsControl(r) {
+			return false
+		}
 	}
 	// ParseMediaType also accepts bare tokens such as "attachment".
 	mediaType, _, err := mime.ParseMediaType(value)

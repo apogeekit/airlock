@@ -38,8 +38,14 @@ func TestBinaryXRPCValidation(t *testing.T) {
 		check(c.QueryBytes(t.Context(), "id", "com.example.read", nil, limit))
 		post(nsid, "image/png", []byte{1}, limit)
 	}
-	for _, invalid := range []string{"", "image", "image/*", "*/*", "image/png, text/html", "image/png\r\nX-Foo: a", "image/png; bad"} {
+	for _, invalid := range []string{
+		"", "image", "image/*", "*/*", "image/png, text/html",
+		"image/png\r\nX-Foo: a", "image/png; bad", "image/png; name=\"a\x00b\"",
+	} {
 		post(nsid, invalid, []byte{1}, 1)
+	}
+	if _, err := c.ProcedureBytes(t.Context(), "id", nsid, "image/png;\tversion=1", []byte{1}, 1); !errors.Is(err, airlock.ErrReauthenticationRequired) {
+		t.Errorf("valid media type should reach the session store: %v", err)
 	}
 	post(nsid, "image/png", nil, 1)
 	post(nsid, "image/png", []byte{1, 2}, 1)

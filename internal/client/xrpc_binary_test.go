@@ -135,6 +135,7 @@ func TestBinaryXRPCResponseLimits(t *testing.T) {
 		ok          bool
 	}{
 		{"unknown length", 200, "application/octet-stream; version=1", -1, "a\x00\xffb", 4, true},
+		{"tab before parameter", 200, "image/png;\tversion=1", 4, "body", 4, true},
 		{"empty blob", 200, "application/octet-stream", 0, "", 0, true},
 		{"oversized declared length", 200, "image/png", 1 << 50, "body", 0, false},
 		{"oversized stream", 200, "image/png", -1, strings.Repeat("x", 100), 5, false},
