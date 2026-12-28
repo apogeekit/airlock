@@ -356,6 +356,19 @@ func TestXRPCConcurrentInvalidToken(t *testing.T) {
 }
 
 func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
+	t.Run("JSON", func(t *testing.T) {
+		testAmbiguousProcedure(t, func(c *Client) (json.RawMessage, error) {
+			return c.Procedure(t.Context(), "id", xrpcProcedure, json.RawMessage("{}"))
+		})
+	})
+	t.Run("bytes", func(t *testing.T) {
+		testAmbiguousProcedure(t, func(c *Client) (json.RawMessage, error) {
+			return c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		})
+	})
+}
+
+func testAmbiguousProcedure(t *testing.T, call func(*Client) (json.RawMessage, error)) {
 	for _, tc := range []struct {
 		name                   string
 		status                 int
@@ -403,7 +416,7 @@ func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
 				}
 				return resp, nil
 			})
-			data, err := c.Procedure(t.Context(), "id", xrpcProcedure, json.RawMessage("{}"))
+			data, err := call(c)
 			if err == nil || data != nil || attempts != tc.wantAttempts || last != nil && !last.closed {
 				t.Fatalf("got %q, %v in %d attempts", data, err, attempts)
 			}
@@ -421,6 +434,19 @@ func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
 }
 
 func TestXRPCInFlightSessionChange(t *testing.T) {
+	t.Run("query", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) (json.RawMessage, error) {
+			return c.Query(t.Context(), "id", xrpcQuery, nil)
+		})
+	})
+	t.Run("upload", func(t *testing.T) {
+		testInFlightSessionChange(t, func(c *Client) (json.RawMessage, error) {
+			return c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		})
+	})
+}
+
+func testInFlightSessionChange(t *testing.T, call func(*Client) (json.RawMessage, error)) {
 	for _, tc := range []struct {
 		name      string
 		replace   bool
@@ -449,7 +475,7 @@ func TestXRPCInFlightSessionChange(t *testing.T) {
 			})
 			done := make(chan error, 1)
 			go func() {
-				data, err := c.Query(ctx, "id", xrpcQuery, nil)
+				data, err := call(c)
 				if data != nil {
 					t.Error("returned a result from the superseded login")
 				}
@@ -552,6 +578,21 @@ func TestXRPCErrorsAndResponseLimits(t *testing.T) {
 }
 
 func TestXRPCQueryDoesNotReplayProofOnConnectionLoss(t *testing.T) {
+	t.Run("JSON", func(t *testing.T) {
+		testQueryConnectionLoss(t, func(c *Client) error {
+			_, err := c.Query(t.Context(), "id", xrpcQuery, nil)
+			return err
+		})
+	})
+	t.Run("bytes", func(t *testing.T) {
+		testQueryConnectionLoss(t, func(c *Client) error {
+			_, _, err := c.QueryBytes(t.Context(), "id", "com.example.read", nil, 2)
+			return err
+		})
+	})
+}
+
+func testQueryConnectionLoss(t *testing.T, call func(*Client) error) {
 	peers := make(chan string, 3)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		peers <- req.RemoteAddr
@@ -569,10 +610,10 @@ func TestXRPCQueryDoesNotReplayProofOnConnectionLoss(t *testing.T) {
 	if err := store.Save(ctx, "id", s); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Query(ctx, "id", xrpcQuery, nil); err != nil {
+	if err := call(c); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Query(ctx, "id", xrpcQuery, nil); err == nil || len(peers) != 2 {
+	if err := call(c); err == nil || len(peers) != 2 {
 		t.Fatalf("connection loss returned %v after %d total requests, want error and two requests", err, len(peers))
 	}
 	if <-peers != <-peers {

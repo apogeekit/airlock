@@ -45,6 +45,21 @@ type RecordReader interface {
 var _ RecordReader = (*airlock.Client)(nil)
 ```
 
+## Using binary XRPC
+
+`Query` and `Procedure` keep their JSON signatures. Add only the methods
+your code needs to a separate interface. [Binary calls](architecture.md#binary-xrpc)
+use the same full client, session ID and stores. Existing grants may need
+additional permissions, which require a new authorization.
+
+```go
+type BinaryReader interface {
+    QueryBytes(context.Context, string, string, url.Values, int64) ([]byte, string, error)
+}
+
+var _ BinaryReader = (*airlock.Client)(nil)
+```
+
 ## Enabling signup
 
 Both clients now accept `StartSignup(ctx, providerOrigin, browserID)`. Keep

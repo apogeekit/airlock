@@ -13,8 +13,8 @@ one inline P-256 public key.
 Airlock does not implement native or public clients, localhost client IDs,
 direct DID login, generic issuer login, implicit or password grants,
 dynamic registration, remote revocation, multi-key signing or background
-refresh. XRPC handles JSON queries and procedures on the account's PDS.
-Blob streams, subscriptions and arbitrary service proxy headers are outside
+refresh. XRPC handles JSON and buffered binary data on the account's PDS.
+Streaming, subscriptions and arbitrary service proxy headers are outside
 the API.
 
 ## From handle to login
@@ -83,7 +83,7 @@ token retains the previous one. A session without a refresh token remains
 usable until expiry or rejection.
 
 Choose the [Lexicon NSID](https://atproto.com/specs/nsid) in application code.
-A query accepts `url.Values`, including repeated parameters. A procedure
+`Query` accepts `url.Values`, including repeated parameters. `Procedure`
 accepts `json.RawMessage`, or nil when no input is required. Request the
 necessary permissions before sending writes.
 
@@ -114,3 +114,44 @@ on the current login before retrying. Only an explicit HTTP 401 DPoP
 challenge can trigger an XRPC retry, at most once for a nonce and once
 for a coordinated refresh. A transport error after a procedure can leave
 its outcome unknown. See [error recovery](errors.md).
+
+## Binary XRPC
+
+Both methods use the same verified PDS, DPoP proofs, retry limits and
+session store as JSON calls. Supply a positive `maxBytes` up to
+`airlock.MaxBinarySize` (64 MiB). Choose a smaller application limit
+where possible. Each transfer buffers the payload in memory.
+
+- `ProcedureBytes(ctx, sessionID, nsid, contentType, body, maxBytes)` sends
+  a nonempty `[]byte` as the entire POST body. It checks the input limit
+  before copying the bytes and sets the length from `len(body)`. The
+  return value is `json.RawMessage` with the usual 1 MiB limit.
+- `QueryBytes(ctx, sessionID, nsid, params, maxBytes)` returns `([]byte,
+  string, error)`. The string is the declared Content-Type, including
+  parameters. Airlock requires HTTP 200, a single concrete media type
+  and identity encoding.
+  It checks the declared length when available and reads at most one
+  byte beyond the limit to detect overflow. Errors return no payload or
+  content type. PDS errors still have a separate 64 KiB limit.
+
+For [blobs](https://atproto.com/specs/blob), request the appropriate
+[`blob` permission](https://atproto.com/specs/permission#blob) and check
+the grant before uploading. Decode and validate the returned `blob`
+object and reference it in a record before trying to download it.
+
+| Operation | Lexicon | Input |
+| --- | --- | --- |
+| Upload | [`com.atproto.repo.uploadBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/repo/uploadBlob.json) | Raw bytes and a media type |
+| Read a public blob | [`com.atproto.sync.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/sync/getBlob.json) | `did`, `cid` |
+| Read a Space blob | [`com.atproto.space.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/space/getBlob.json) | `space` (the Space URI), `repo` (the account DID), `cid` |
+
+Even public reads use the session's PDS and require a DPoP nonce in the
+response. PDS redirects to external storage are rejected. For
+[Spaces](https://atproto.com/guides/spaces-data), use the account's own
+repository with the appropriate Space grant. Airlock does not obtain
+delegated Space credentials. Keep private content out of public caches
+and never fall back to a public query after a denied Space read.
+
+Applications authorize access to the source bytes, limit input before
+buffering, verify the returned content and handle storage and safe media
+delivery. Treat both the bytes and declared media type as untrusted.

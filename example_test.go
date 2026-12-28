@@ -5,10 +5,12 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 
 	"github.com/apogeekit/airlock"
 )
@@ -89,4 +91,31 @@ func ExampleClient_GetSession() {
 		fmt.Println(account.DID)
 	}
 	// Output: Sign in again
+}
+
+func ExampleClient_ProcedureBytes() {
+	// The application has authorized this upload and checked the PNG.
+	upload := func(ctx context.Context, oauth *airlock.Client, sessionID string, png []byte) (json.RawMessage, error) {
+		const limit = 2 << 20
+		data, err := oauth.ProcedureBytes(ctx, sessionID, "com.atproto.repo.uploadBlob", "image/png", png, limit)
+		if err != nil {
+			return nil, err
+		}
+		var result struct{ Blob json.RawMessage }
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		// Validate the reference against the upload before using it in a record.
+		return result.Blob, nil
+	}
+	_ = upload
+}
+
+func ExampleClient_QueryBytes() {
+	// Read a referenced blob from the account's own repository in a Space.
+	read := func(ctx context.Context, oauth *airlock.Client, login *airlock.LoginResult, space, cid string) ([]byte, string, error) {
+		params := url.Values{"space": {space}, "repo": {login.Account.DID}, "cid": {cid}}
+		return oauth.QueryBytes(ctx, login.SessionID, "com.atproto.space.getBlob", params, 2<<20)
+	}
+	_ = read
 }
