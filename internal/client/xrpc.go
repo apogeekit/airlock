@@ -98,11 +98,15 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 	endpoint.Path = "/xrpc/" + nsid
 	endpoint.RawQuery = req.params.Encode()
 	build := req.requestFactory(endpoint.String())
+	do := c.httpClient.Do
+	if req.binaryLimit > 0 {
+		do = c.httpClient.DoTransfer
+	}
 
 	// Refreshing the token must not reset the nonce retry limit.
 	var retriedNonce, refreshed bool
 	for {
-		resp, err := c.sendDPoPRequest(ctx, session.DPoPKey(), session.DPoPNonces(), session.AccessToken, build)
+		resp, err := sendDPoPRequest(ctx, do, session.DPoPKey(), session.DPoPNonces(), session.AccessToken, build)
 		if err != nil {
 			return xrpcResult{}, err
 		}

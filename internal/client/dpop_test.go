@@ -162,7 +162,7 @@ func TestSendDPoPRequestNonceRetry(t *testing.T) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		return req, nil
 	}
-	resp, err := client.sendDPoPRequest(t.Context(), key, &nonces, "", build)
+	resp, err := sendDPoPRequest(t.Context(), client.httpClient.Do, key, &nonces, "", build)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestSendDPoPRequestFinalResponse(t *testing.T) {
 				}
 				return resp, nil
 			}))
-			resp, err := client.sendDPoPRequest(t.Context(), key, &nonces, "", newDPoPTestRequest)
+			resp, err := sendDPoPRequest(t.Context(), client.httpClient.Do, key, &nonces, "", newDPoPTestRequest)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -277,7 +277,7 @@ func TestSendDPoPRequestRejectsInvalidResponse(t *testing.T) {
 				attempts++
 				return dpopResponse(tt.status, tt.nonce, body), nil
 			}))
-			resp, err := client.sendDPoPRequest(t.Context(), key, &model.DPoPNonceStore{}, "", newDPoPTestRequest)
+			resp, err := sendDPoPRequest(t.Context(), client.httpClient.Do, key, &model.DPoPNonceStore{}, "", newDPoPTestRequest)
 			if err == nil || resp != nil || attempts != 1 {
 				t.Fatalf("got (%v, %v) after %d attempts, want one failed attempt", resp, err, attempts)
 			}
@@ -319,7 +319,7 @@ func TestSendDPoPRequestRejectsChangedRetry(t *testing.T) {
 				}
 				return req, err
 			}
-			resp, err := client.sendDPoPRequest(t.Context(), key, &model.DPoPNonceStore{}, "", build)
+			resp, err := sendDPoPRequest(t.Context(), client.httpClient.Do, key, &model.DPoPNonceStore{}, "", build)
 			if err == nil || resp != nil || builds != 2 || !unsent.closed {
 				t.Fatalf("got (%v, %v), builds = %d, unsent body closed = %t", resp, err, builds, unsent.closed)
 			}
@@ -340,7 +340,7 @@ func TestSendDPoPRequestStopsBeforeSending(t *testing.T) {
 			t.Fatal("called factory after cancellation")
 			return nil, nil
 		}
-		resp, err := client.sendDPoPRequest(ctx, key, &model.DPoPNonceStore{}, "", build)
+		resp, err := sendDPoPRequest(ctx, client.httpClient.Do, key, &model.DPoPNonceStore{}, "", build)
 		if resp != nil || !errors.Is(err, context.Canceled) {
 			t.Fatalf("got (%v, %v), want cancellation", resp, err)
 		}
@@ -369,7 +369,7 @@ func TestSendDPoPRequestStopsBeforeSending(t *testing.T) {
 				}
 				return req, tt.buildErr
 			}
-			resp, err := client.sendDPoPRequest(ctx, key, &model.DPoPNonceStore{}, "", build)
+			resp, err := sendDPoPRequest(ctx, client.httpClient.Do, key, &model.DPoPNonceStore{}, "", build)
 			if resp != nil || !errors.Is(err, tt.wantErr) || !body.closed {
 				t.Fatalf("got (%v, %v), unsent body closed = %t", resp, err, body.closed)
 			}
@@ -384,7 +384,7 @@ func TestSendDPoPRequestNetworkFailure(t *testing.T) {
 		attempts++
 		return nil, failure
 	}))
-	resp, err := client.sendDPoPRequest(t.Context(), testDPoPKey(t), &model.DPoPNonceStore{}, "", newDPoPTestRequest)
+	resp, err := sendDPoPRequest(t.Context(), client.httpClient.Do, testDPoPKey(t), &model.DPoPNonceStore{}, "", newDPoPTestRequest)
 	if resp != nil || !errors.Is(err, failure) || attempts != 1 {
 		t.Fatalf("got (%v, %v) after %d attempts, want one network failure", resp, err, attempts)
 	}
@@ -403,7 +403,7 @@ func TestSendDPoPRequestCanceledOnChallenge(t *testing.T) {
 		builds++
 		return newDPoPTestRequest(ctx)
 	}
-	resp, err := client.sendDPoPRequest(ctx, testDPoPKey(t), &model.DPoPNonceStore{}, "", build)
+	resp, err := sendDPoPRequest(ctx, client.httpClient.Do, testDPoPKey(t), &model.DPoPNonceStore{}, "", build)
 	if resp != nil || !errors.Is(err, context.Canceled) || builds != 1 || !body.closed {
 		t.Fatalf("got (%v, %v), builds = %d, challenge closed = %t", resp, err, builds, body.closed)
 	}

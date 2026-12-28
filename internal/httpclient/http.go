@@ -65,13 +65,17 @@ func (c *Client) initTransport() {
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          100,
 			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
+			TLSHandshakeTimeout:   defaultTimeout,
+			ResponseHeaderTimeout: defaultTimeout,
 			ExpectContinueTimeout: time.Second,
 		}
 	})
 }
 
 func (c *Client) dialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	// Bound DNS and all address attempts together, even for a long transfer.
+	ctx, cancel := context.WithTimeout(ctx, defaultTimeout)
+	defer cancel()
 	switch network {
 	case "tcp", "tcp4", "tcp6":
 	default:
@@ -114,13 +118,26 @@ func (c *Client) dialContext(ctx context.Context, network, address string) (net.
 }
 
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	return c.do(req, defaultTimeout)
+}
+
+// DoTransfer lets an explicit context deadline cover the whole transfer.
+// Without one, keep the usual per-request timeout.
+func (c *Client) DoTransfer(req *http.Request) (*http.Response, error) {
+	if _, ok := req.Context().Deadline(); ok {
+		return c.do(req, 0)
+	}
+	return c.Do(req)
+}
+
+func (c *Client) do(req *http.Request, timeout time.Duration) (*http.Response, error) {
 	if err := requireHTTPS(req); err != nil {
 		return nil, err
 	}
 	c.initTransport()
 	httpClient := http.Client{
 		Transport: c.transport,
-		Timeout:   defaultTimeout,
+		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
 			if err := requireHTTPS(req); err != nil {
 				return err

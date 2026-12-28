@@ -12,8 +12,9 @@
    migrations, check backend health and schedule deletion of expired pending
    records. Plan an OAuth session retention policy for abandoned browsers.
 4. Keep clocks synchronized for expiring requests, signed assertions and
-   database cleanup. Allow outbound DNS and HTTPS. The internal HTTP client
-   has a ten-second timeout per request. Set an overall request budget in
+   database cleanup. Allow outbound DNS and HTTPS. Requests time out after
+   ten seconds unless you set a context deadline for a
+   [binary transfer](architecture.md#binary-xrpc). Set an overall budget in
    your handlers for multi-request discovery and authorization.
 5. Configure secure cookies, POST request protection, rate limits and
    [secret handling](security.md). Test the intended provider and browser

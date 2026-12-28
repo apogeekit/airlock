@@ -2,6 +2,7 @@ package client
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -11,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/apogeekit/airlock/internal/httpclient"
 	"github.com/apogeekit/airlock/internal/model"
@@ -192,6 +195,45 @@ func TestBinaryXRPCResponseLimits(t *testing.T) {
 	}
 }
 
+func TestBinaryXRPCDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var want time.Duration
+		c, _, _ := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			deadline, ok := req.Context().Deadline()
+			if !ok || time.Until(deadline) != want {
+				t.Errorf("%s %s: deadline in %v, want %v", req.Method, req.URL.Path, time.Until(deadline), want)
+			}
+			resp := xrpcResponse(200, "next", "", "{}")
+			resp.ContentLength = 2
+			return resp, nil
+		})
+		for _, timeout := range []time.Duration{0, time.Second, time.Minute} {
+			ctx := t.Context()
+			want = 10 * time.Second
+			if timeout > 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, timeout)
+				defer cancel()
+				want = timeout
+			}
+			if _, _, err := c.QueryBytes(ctx, "id", publicBlob, nil, 2); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.ProcedureBytes(ctx, "id", uploadBlob, "image/png", []byte{1}, 1); err != nil {
+				t.Fatal(err)
+			}
+			want = min(want, 10*time.Second)
+			if _, err := c.Query(ctx, "id", xrpcQuery, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Procedure(ctx, "id", xrpcProcedure, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+}
+
 func TestBinaryUploadReply(t *testing.T) {
 	for _, tc := range []struct {
 		contentType, body string
@@ -217,6 +259,8 @@ func TestBinaryUploadReply(t *testing.T) {
 }
 
 func TestBinaryXRPCRejectsRedirect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	for _, status := range []int{302, 307} {
 		var calls int
 		c, _, _ := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
@@ -226,8 +270,8 @@ func TestBinaryXRPCRejectsRedirect(t *testing.T) {
 			resp.Header.Set("Location", "https://other.example/private")
 			return resp, nil
 		})
-		_, _, getErr := c.QueryBytes(t.Context(), "id", publicBlob, nil, 1)
-		_, postErr := c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{1}, 1)
+		_, _, getErr := c.QueryBytes(ctx, "id", publicBlob, nil, 1)
+		_, postErr := c.ProcedureBytes(ctx, "id", uploadBlob, "image/png", []byte{1}, 1)
 		// With no GetBody, net/http can surface a 307 directly.
 		rejected := func(err error) bool {
 			var rejection *XRPCError

@@ -124,6 +124,11 @@ buffer data in memory. Set a positive limit up to `airlock.MaxBinarySize`
 download length when present and reads at most one extra byte to detect
 overflow. It discards the result if the login changes during the read.
 
+Set a context deadline to budget the entire transfer, including retries.
+Without one, each request times out after ten seconds. The default transport
+still limits dialing (including DNS), the TLS handshake and the wait for
+response headers to ten seconds each.
+
 | Operation | Lexicon | Input |
 | --- | --- | --- |
 | Upload | [`com.atproto.repo.uploadBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/repo/uploadBlob.json) | Raw bytes and a media type |

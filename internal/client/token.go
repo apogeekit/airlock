@@ -72,7 +72,7 @@ func (c *Client) exchangeAuthorizationCode(
 	ctx, cancel := context.WithDeadline(ctx, transaction.ExpiresAt)
 	defer cancel()
 	build := buildTokenRequestFactory(transaction, c.signingKey, code)
-	resp, err := c.sendDPoPRequest(ctx, transaction.DPoPKey(), transaction.DPoPNonces(), "", build)
+	resp, err := sendDPoPRequest(ctx, c.httpClient.Do, transaction.DPoPKey(), transaction.DPoPNonces(), "", build)
 	if err != nil {
 		return nil, fmt.Errorf("exchange authorization code: %w", err)
 	}

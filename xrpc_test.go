@@ -1,6 +1,7 @@
 package airlock_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"math"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/apogeekit/airlock"
 	"github.com/apogeekit/airlock/fixtures"
@@ -73,7 +75,8 @@ func TestBinaryXRPCRejectsLoopback(t *testing.T) {
 	s := fixtures.NewSession(t)
 	s.ClientID, s.ClientSigningKeyID = metadata.ClientID, metadata.JWKS.Keys[0].Kid
 	s.AuthorizationContext.Identity.PDS = "https://127.0.0.1"
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
 	if err := cfg.Stores.Sessions.Save(ctx, "id", s); err != nil {
 		t.Fatal(err)
 	}

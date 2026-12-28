@@ -35,7 +35,7 @@ func (c *Client) refreshSession(ctx context.Context, session *model.Session) (*m
 	}
 
 	build := buildRefreshRequestFactory(session, c.signingKey)
-	resp, err := c.sendDPoPRequest(ctx, session.DPoPKey(), session.DPoPNonces(), "", build)
+	resp, err := sendDPoPRequest(ctx, c.httpClient.Do, session.DPoPKey(), session.DPoPNonces(), "", build)
 	if err != nil {
 		return nil, refreshError(err)
 	}
