@@ -32,12 +32,12 @@ func TestBinaryXRPCValidation(t *testing.T) {
 	}
 	post := func(nsid, contentType string, input []byte, limit int64) {
 		t.Helper()
-		data, err := c.ProcedureBytes(t.Context(), "id", nsid, contentType, input, limit)
+		data, err := c.Upload(t.Context(), "id", nsid, contentType, input, limit)
 		check(data, "", err)
 	}
 	const nsid = "com.example.upload"
 	for _, limit := range []int64{-1, 0, airlock.MaxBinarySize + 1, math.MaxInt64} {
-		check(c.QueryBytes(t.Context(), "id", "com.example.read", nil, limit))
+		check(c.Download(t.Context(), "id", "com.example.read", nil, limit))
 		post(nsid, "image/png", []byte{1}, limit)
 	}
 	for _, invalid := range []string{
@@ -46,13 +46,13 @@ func TestBinaryXRPCValidation(t *testing.T) {
 	} {
 		post(nsid, invalid, []byte{1}, 1)
 	}
-	if _, err := c.ProcedureBytes(t.Context(), "id", nsid, "image/png;\tversion=1", []byte{1}, 1); !errors.Is(err, airlock.ErrReauthenticationRequired) {
+	if _, err := c.Upload(t.Context(), "id", nsid, "image/png;\tversion=1", []byte{1}, 1); !errors.Is(err, airlock.ErrReauthenticationRequired) {
 		t.Errorf("valid media type should reach the session store: %v", err)
 	}
 	post(nsid, "image/png", nil, 1)
 	post(nsid, "image/png", []byte{1, 2}, 1)
 	for _, unsafe := range []string{"https://other.example", "com.example.read/../admin", "com.example.read?extra=1"} {
-		check(c.QueryBytes(t.Context(), "id", unsafe, nil, 1))
+		check(c.Download(t.Context(), "id", unsafe, nil, 1))
 		post(unsafe, "image/png", []byte{1}, 1)
 	}
 }
@@ -87,8 +87,8 @@ func TestBinaryXRPCRejectsLoopback(t *testing.T) {
 			t.Errorf("expected destination rejection, got %v", err)
 		}
 	}
-	_, _, err = c.QueryBytes(ctx, "id", "com.example.read", nil, 1)
+	_, _, err = c.Download(ctx, "id", "com.example.read", nil, 1)
 	check(err)
-	_, err = c.ProcedureBytes(ctx, "id", "com.example.upload", "image/png", []byte{1}, 1)
+	_, err = c.Upload(ctx, "id", "com.example.upload", "image/png", []byte{1}, 1)
 	check(err)
 }

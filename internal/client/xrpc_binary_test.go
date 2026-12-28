@@ -99,7 +99,7 @@ func TestBinaryXRPC(t *testing.T) {
 		return resp, nil
 	}
 	c, store, original := xrpcClient(t, transport)
-	data, err := c.ProcedureBytes(ctx, "id", uploadBlob, "image/png", payload, limit)
+	data, err := c.Upload(ctx, "id", uploadBlob, "image/png", payload, limit)
 	if err != nil || string(data) != ref || attempts != 3 || grants != 1 {
 		t.Fatalf("upload failed after %d attempts and %d refreshes: %v", attempts, grants, err)
 	}
@@ -110,7 +110,7 @@ func TestBinaryXRPC(t *testing.T) {
 		{publicBlob, url.Values{"did": {did}, "cid": {cid}}},
 		{spaceBlob, url.Values{"space": {space}, "repo": {did}, "cid": {cid}}},
 	} {
-		data, typ, err := c.QueryBytes(ctx, "id", tc.nsid, tc.params, limit)
+		data, typ, err := c.Download(ctx, "id", tc.nsid, tc.params, limit)
 		if err != nil || !bytes.Equal(data, payload) || typ != "image/png" {
 			t.Fatalf("%s: %d bytes, %q, %v", tc.nsid, len(data), typ, err)
 		}
@@ -166,7 +166,7 @@ func TestBinaryXRPCResponseLimits(t *testing.T) {
 				}
 				return resp, nil
 			})
-			data, typ, err := c.QueryBytes(t.Context(), "id", spaceBlob, nil, limit)
+			data, typ, err := c.Download(t.Context(), "id", spaceBlob, nil, limit)
 			if tc.ok {
 				if err != nil || string(data) != tc.body || typ != tc.contentType {
 					t.Errorf("unexpected result %q, %q, %v", data, typ, err)
@@ -216,10 +216,10 @@ func TestBinaryXRPCDeadlines(t *testing.T) {
 				defer cancel()
 				want = timeout
 			}
-			if _, _, err := c.QueryBytes(ctx, "id", publicBlob, nil, 2); err != nil {
+			if _, _, err := c.Download(ctx, "id", publicBlob, nil, 2); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.ProcedureBytes(ctx, "id", uploadBlob, "image/png", []byte{1}, 1); err != nil {
+			if _, err := c.Upload(ctx, "id", uploadBlob, "image/png", []byte{1}, 1); err != nil {
 				t.Fatal(err)
 			}
 			want = min(want, 10*time.Second)
@@ -250,7 +250,7 @@ func TestBinaryUploadReply(t *testing.T) {
 			resp.Header.Set("Content-Type", tc.contentType)
 			return resp, nil
 		})
-		data, err := c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+		data, err := c.Upload(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
 		if err == nil || data != nil || !body.closed || body.bytesRead > tc.limit+1 {
 			t.Errorf("expected bounded rejection for HTTP %d, read %d bytes", tc.status, body.bytesRead)
 		}
@@ -269,8 +269,8 @@ func TestBinaryXRPCRejectsRedirect(t *testing.T) {
 			resp.Header.Set("Location", "https://other.example/private")
 			return resp, nil
 		})
-		_, _, getErr := c.QueryBytes(ctx, "id", publicBlob, nil, 1)
-		_, postErr := c.ProcedureBytes(ctx, "id", uploadBlob, "image/png", []byte{1}, 1)
+		_, _, getErr := c.Download(ctx, "id", publicBlob, nil, 1)
+		_, postErr := c.Upload(ctx, "id", uploadBlob, "image/png", []byte{1}, 1)
 		// With no GetBody, net/http can surface a 307 directly.
 		rejected := func(err error) bool {
 			var rejection *XRPCError

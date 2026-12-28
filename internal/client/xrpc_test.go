@@ -361,9 +361,9 @@ func TestXRPCProcedureNeverRetriesAmbiguousFailure(t *testing.T) {
 			return c.Procedure(t.Context(), "id", xrpcProcedure, json.RawMessage("{}"))
 		})
 	})
-	t.Run("bytes", func(t *testing.T) {
+	t.Run("upload", func(t *testing.T) {
 		testAmbiguousProcedure(t, func(c *Client) (json.RawMessage, error) {
-			return c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+			return c.Upload(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
 		})
 	})
 }
@@ -441,12 +441,12 @@ func TestXRPCInFlightSessionChange(t *testing.T) {
 	})
 	t.Run("upload", func(t *testing.T) {
 		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
-			return c.ProcedureBytes(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
+			return c.Upload(t.Context(), "id", uploadBlob, "image/png", []byte{0xff}, 1)
 		})
 	})
 	t.Run("download", func(t *testing.T) {
 		testInFlightSessionChange(t, func(c *Client) ([]byte, error) {
-			data, typ, err := c.QueryBytes(t.Context(), "id", spaceBlob, nil, 10)
+			data, typ, err := c.Download(t.Context(), "id", spaceBlob, nil, 10)
 			if typ != "" {
 				t.Error("returned a media type from the superseded login")
 			}
@@ -614,9 +614,9 @@ func TestXRPCQueryDoesNotReplayProofOnConnectionLoss(t *testing.T) {
 			return err
 		})
 	})
-	t.Run("bytes", func(t *testing.T) {
+	t.Run("download", func(t *testing.T) {
 		testQueryConnectionLoss(t, func(c *Client) error {
-			_, _, err := c.QueryBytes(t.Context(), "id", "com.example.read", nil, 2)
+			_, _, err := c.Download(t.Context(), "id", "com.example.read", nil, 2)
 			return err
 		})
 	})

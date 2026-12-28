@@ -120,8 +120,8 @@ error after a procedure can leave its outcome unknown. See
 
 ## Binary XRPC
 
-The [blob example](../example_test.go) uses `ProcedureBytes` to upload a
-PNG for a JSON reply and `QueryBytes` to read it from a Space. Both calls
+The [blob example](../example_test.go) uses `Upload` to send a PNG for a
+JSON blob reference and `Download` to read it from a Space. Both calls
 buffer data in memory. Set a positive limit up to `airlock.MaxBinarySize`
 (64 MiB) for the upload body or download. Airlock checks the declared
 download length when present and reads at most one extra byte to detect

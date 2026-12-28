@@ -15,7 +15,7 @@ import (
 // MaxBinarySize caps the input or output buffered by a binary XRPC call.
 const MaxBinarySize = 64 << 20 // 64 MiB
 
-func (c *Client) QueryBytes(ctx context.Context, sessionID, nsid string, params url.Values, maxBytes int64) ([]byte, string, error) {
+func (c *Client) Download(ctx context.Context, sessionID, nsid string, params url.Values, maxBytes int64) ([]byte, string, error) {
 	if !validBinaryLimit(maxBytes) {
 		return nil, "", &XRPCError{ErrorCode: "InvalidRequest", Message: "invalid binary response limit"}
 	}
@@ -23,7 +23,7 @@ func (c *Client) QueryBytes(ctx context.Context, sessionID, nsid string, params 
 	return result.data, result.contentType, err
 }
 
-func (c *Client) ProcedureBytes(ctx context.Context, sessionID, nsid, contentType string, body []byte, maxBytes int64) (json.RawMessage, error) {
+func (c *Client) Upload(ctx context.Context, sessionID, nsid, contentType string, body []byte, maxBytes int64) (json.RawMessage, error) {
 	if !validBinaryLimit(maxBytes) || len(body) == 0 || int64(len(body)) > maxBytes {
 		return nil, &XRPCError{ErrorCode: "InvalidRequest", Message: "invalid binary input size or limit"}
 	}

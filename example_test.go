@@ -98,7 +98,7 @@ func ExampleClient_blobs() {
 
 	// Check the grant, bound the input and validate the PNG before upload.
 	upload := func(ctx context.Context, oauth *airlock.Client, sessionID string, png []byte) (json.RawMessage, error) {
-		data, err := oauth.ProcedureBytes(ctx, sessionID, "com.atproto.repo.uploadBlob", "image/png", png, maxBytes)
+		data, err := oauth.Upload(ctx, sessionID, "com.atproto.repo.uploadBlob", "image/png", png, maxBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -114,9 +114,9 @@ func ExampleClient_blobs() {
 
 	// Validate the returned blob and reference it in a Space record.
 	// Later, read it by CID from the account's own repository in that Space.
-	read := func(ctx context.Context, oauth *airlock.Client, login *airlock.LoginResult, space, cid string) ([]byte, string, error) {
+	download := func(ctx context.Context, oauth *airlock.Client, login *airlock.LoginResult, space, cid string) ([]byte, string, error) {
 		params := url.Values{"space": {space}, "repo": {login.Account.DID}, "cid": {cid}}
-		return oauth.QueryBytes(ctx, login.SessionID, "com.atproto.space.getBlob", params, maxBytes)
+		return oauth.Download(ctx, login.SessionID, "com.atproto.space.getBlob", params, maxBytes)
 	}
-	_, _ = upload, read
+	_, _ = upload, download
 }

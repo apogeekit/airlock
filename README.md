@@ -133,7 +133,7 @@ Follow its [setup instructions](examples/web/README.md), then run
 | `CompleteAuthorization(ctx, Callback)` | Consume a pending login and return `*LoginResult`. |
 | `GetSession(ctx, sessionID)` | Return `*Account` after any necessary refresh. |
 | `Query` and `Procedure` | Make a JSON GET or POST to the verified PDS. |
-| `QueryBytes` and `ProcedureBytes` | [Download bytes or upload them for a JSON reply](docs/architecture.md#binary-xrpc) with an explicit byte limit. |
+| `Upload` and `Download` | [Send bytes for a JSON reply or fetch bytes and their media type](docs/architecture.md#binary-xrpc) with an explicit byte limit. |
 | `DeleteSession(ctx, sessionID)` | End one local OAuth session. |
 
 The [identity](identity/) and [discovery](discovery/) packages also work
