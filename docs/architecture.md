@@ -110,8 +110,9 @@ created, err := oauth.Procedure(ctx, sessionID, "com.atproto.repo.createRecord",
 
 JSON responses are limited to 1 MiB, with a 64 KiB cap for server errors.
 An empty successful procedure returns nil. Airlock records the PDS nonce
-on the current login before retrying or returning a successful reply.
-It discards the reply if the login changes during the read.
+on the current login before reading the body or retrying. After reading
+a successful reply, it reloads the session and discards the reply if
+the login or verified PDS changed.
 Only an explicit HTTP 401 DPoP challenge can trigger an XRPC retry, at
 most once for a nonce and once for a coordinated refresh. A transport
 error after a procedure can leave its outcome unknown. See

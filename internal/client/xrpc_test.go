@@ -689,6 +689,31 @@ func TestXRPCNonceSurvivesFailedRetry(t *testing.T) {
 	}
 }
 
+func TestXRPCNonceSurvivesBodyTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		c, store, _ := xrpcClient(t, func(req *http.Request) (*http.Response, error) {
+			defer req.Body.Close()
+			body := io.NopCloser(xrpcReadFunc(func([]byte) (int, error) {
+				<-req.Context().Done()
+				return 0, req.Context().Err()
+			}))
+			return dpopResponse(200, "rotated", body), nil
+		})
+		if data, err := c.Query(ctx, "id", xrpcQuery, nil); data != nil || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected a timeout without data, got %q, %v", data, err)
+		}
+		s, err := store.Get(t.Context(), "id")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if nonce, _ := s.DPoPNonces().Get(xrpcPDS); nonce != "rotated" {
+			t.Error("lost the nonce received before the body timed out")
+		}
+	})
+}
+
 type failingPDSNonceStore struct {
 	storage.MemorySessionStore
 	cause error

@@ -110,21 +110,27 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 		if err != nil {
 			return xrpcResult{}, err
 		}
-		// Read successful replies before the atomic login check so a logout
-		// or replacement during the read discards the entire result.
-		success := resp.StatusCode >= 200 && resp.StatusCode < 300
-		var result xrpcResult
-		if success {
-			result, err = req.readSuccess(resp)
-		}
-		// Persist before retrying so logout or a replacement login stops the replay.
+		// Persist the nonce before a slow body can exhaust the caller's deadline.
+		// This atomic login check also stops retries after logout or replacement.
 		if storeErr := store.UpdatePDSNonce(ctx, sessionID, session, resp.Header.Get("DPoP-Nonce")); storeErr != nil {
 			resp.Body.Close()
 			return xrpcResult{}, fmt.Errorf("store PDS nonce: %w", sessionStoreError(storeErr))
 		}
-		if success {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			result, err := req.readSuccess(resp)
 			resp.Body.Close()
-			return result, err
+			if err != nil {
+				return xrpcResult{}, err
+			}
+			// Check the login after the read without overwriting a newer nonce.
+			current, err := c.loadSession(ctx, sessionID)
+			if err != nil {
+				return xrpcResult{}, err
+			}
+			if !session.SameLogin(current) || current.AuthorizationContext.Identity.PDS != pds {
+				return xrpcResult{}, requireLogin(storage.ErrSessionChanged)
+			}
+			return result, nil
 		}
 
 		switch resourceDPoPError(resp) {
