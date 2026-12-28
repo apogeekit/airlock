@@ -93,29 +93,30 @@ func ExampleClient_GetSession() {
 	// Output: Sign in again
 }
 
-func ExampleClient_ProcedureBytes() {
-	// The application has authorized this upload and checked the PNG.
+func ExampleClient_blobs() {
+	const maxBytes = 2 << 20 // Application limit for a PNG.
+
+	// Check the grant, bound the input and validate the PNG before upload.
 	upload := func(ctx context.Context, oauth *airlock.Client, sessionID string, png []byte) (json.RawMessage, error) {
-		const limit = 2 << 20
-		data, err := oauth.ProcedureBytes(ctx, sessionID, "com.atproto.repo.uploadBlob", "image/png", png, limit)
+		data, err := oauth.ProcedureBytes(ctx, sessionID, "com.atproto.repo.uploadBlob", "image/png", png, maxBytes)
 		if err != nil {
 			return nil, err
 		}
-		var result struct{ Blob json.RawMessage }
+		var result struct{ Blob *json.RawMessage }
 		if err := json.Unmarshal(data, &result); err != nil {
 			return nil, err
 		}
-		// Validate the reference against the upload before using it in a record.
-		return result.Blob, nil
+		if result.Blob == nil {
+			return nil, errors.New("upload response omitted the blob")
+		}
+		return *result.Blob, nil
 	}
-	_ = upload
-}
 
-func ExampleClient_QueryBytes() {
-	// Read a referenced blob from the account's own repository in a Space.
+	// Validate the returned blob and reference it in a Space record.
+	// Later, read it by CID from the account's own repository in that Space.
 	read := func(ctx context.Context, oauth *airlock.Client, login *airlock.LoginResult, space, cid string) ([]byte, string, error) {
 		params := url.Values{"space": {space}, "repo": {login.Account.DID}, "cid": {cid}}
-		return oauth.QueryBytes(ctx, login.SessionID, "com.atproto.space.getBlob", params, 2<<20)
+		return oauth.QueryBytes(ctx, login.SessionID, "com.atproto.space.getBlob", params, maxBytes)
 	}
-	_ = read
+	_, _ = upload, read
 }

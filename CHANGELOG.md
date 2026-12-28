@@ -13,9 +13,7 @@ XRPC for Go 1.26 web applications.
   before enabling signup.
 - Receive a verified account and a fresh, persisted session ID on callback.
   Keep credentials out of application handlers.
-- Use [`ProcedureBytes` and `QueryBytes`](docs/architecture.md#binary-xrpc)
-  for bounded binary transfers on the verified PDS. Existing JSON calls
-  and stores require no changes.
+- Upload and download bytes with [binary XRPC](docs/architecture.md#binary-xrpc).
 - Resolve identities and discover providers independently through `identity`
   and `discovery`.
 - Share pending logins and authenticated sessions with independent

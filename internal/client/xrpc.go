@@ -6,11 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mime"
 	"net/http"
 	"net/url"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/apogeekit/airlock/internal/commons"
@@ -18,10 +16,7 @@ import (
 	"github.com/apogeekit/airlock/storage"
 )
 
-const (
-	maxXRPCResponseSize = 1 << 20  // 1 MiB of JSON
-	MaxBinarySize       = 64 << 20 // 64 MiB
-)
+const maxXRPCResponseSize = 1 << 20 // 1 MiB of JSON
 
 // XRPCError exposes the HTTP status and the PDS's error and message fields.
 type XRPCError = model.XRPCError
@@ -31,7 +26,7 @@ type xrpcRequest struct {
 	params      url.Values
 	contentType string
 	body        string // immutable snapshot across attempts
-	binaryLimit int64  // zero selects a JSON response
+	binaryLimit int64  // zero for JSON, otherwise the upload or download limit
 }
 
 type xrpcResult struct {
@@ -54,34 +49,8 @@ func (c *Client) Procedure(ctx context.Context, sessionID, nsid string, body jso
 	return result.data, err
 }
 
-func (c *Client) QueryBytes(ctx context.Context, sessionID, nsid string, params url.Values, maxBytes int64) ([]byte, string, error) {
-	if maxBytes < 1 || maxBytes > MaxBinarySize {
-		return nil, "", &XRPCError{ErrorCode: "InvalidRequest", Message: "invalid binary response limit"}
-	}
-	result, err := c.xrpc(ctx, sessionID, nsid, xrpcRequest{method: http.MethodGet, params: params, binaryLimit: maxBytes})
-	return result.data, result.contentType, err
-}
-
-func (c *Client) ProcedureBytes(ctx context.Context, sessionID, nsid, contentType string, body []byte, maxBytes int64) (json.RawMessage, error) {
-	if maxBytes < 1 || maxBytes > MaxBinarySize || len(body) == 0 || int64(len(body)) > maxBytes {
-		return nil, &XRPCError{ErrorCode: "InvalidRequest", Message: "invalid binary input size or limit"}
-	}
-	if !validContentType(contentType) {
-		return nil, &XRPCError{ErrorCode: "InvalidRequest", Message: "invalid binary input content type"}
-	}
-	result, err := c.xrpc(ctx, sessionID, nsid, xrpcRequest{
-		method: http.MethodPost, contentType: contentType, body: string(body),
-	})
-	return result.data, err
-}
-
-func validContentType(value string) bool {
-	// ParseMediaType also accepts bare tokens such as "attachment".
-	if strings.IndexFunc(value, unicode.IsControl) >= 0 {
-		return false
-	}
-	mediaType, _, err := mime.ParseMediaType(value)
-	return err == nil && strings.Contains(mediaType, "/") && !strings.Contains(mediaType, "*")
+func (r xrpcRequest) isDownload() bool {
+	return r.method == http.MethodGet && r.binaryLimit > 0
 }
 
 func (r xrpcRequest) requestFactory(endpoint string) requestFactory {
@@ -94,7 +63,7 @@ func (r xrpcRequest) requestFactory(endpoint string) requestFactory {
 			return nil, err
 		}
 		req.ContentLength = int64(len(r.body))
-		if r.binaryLimit > 0 {
+		if r.isDownload() {
 			req.Header.Set("Accept", "*/*")
 			// Keep the wire length and the size of the returned bytes comparable.
 			req.Header.Set("Accept-Encoding", "identity")
@@ -140,7 +109,7 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 		// Buffer downloads before the atomic login check so a logout or
 		// replacement during the read discards the bytes. Challenges and
 		// errors always take the normal, separately bounded XRPC path.
-		download := req.binaryLimit > 0 && resp.StatusCode >= 200 && resp.StatusCode < 300
+		download := req.isDownload() && resp.StatusCode >= 200 && resp.StatusCode < 300
 		var result xrpcResult
 		if download {
 			result, err = readBinaryResponse(resp, req.binaryLimit)
@@ -181,32 +150,6 @@ func (c *Client) xrpc(ctx context.Context, sessionID, nsid string, req xrpcReque
 		data, err := readXRPCResponse(resp, req.method)
 		return xrpcResult{data: data}, err
 	}
-}
-
-func readBinaryResponse(resp *http.Response, maxBytes int64) (xrpcResult, error) {
-	if resp.StatusCode != http.StatusOK {
-		return xrpcResult{}, errors.New("expected HTTP 200 for binary XRPC response")
-	}
-	for _, encoding := range resp.Header.Values("Content-Encoding") {
-		if !strings.EqualFold(encoding, "identity") {
-			return xrpcResult{}, errors.New("unexpected binary XRPC content encoding")
-		}
-	}
-	contentType := resp.Header.Get("Content-Type")
-	if len(resp.Header.Values("Content-Type")) != 1 || !validContentType(contentType) {
-		return xrpcResult{}, errors.New("invalid binary XRPC response content type")
-	}
-	if resp.ContentLength > maxBytes {
-		return xrpcResult{}, fmt.Errorf("response body exceeds %d bytes", maxBytes)
-	}
-	data, err := readLimitedResponseBody(resp.Body, maxBytes)
-	if err != nil {
-		return xrpcResult{}, err
-	}
-	if resp.ContentLength >= 0 && int64(len(data)) != resp.ContentLength {
-		return xrpcResult{}, errors.New("binary XRPC response length mismatch")
-	}
-	return xrpcResult{data: data, contentType: contentType}, nil
 }
 
 func readXRPCResponse(resp *http.Response, method string) (json.RawMessage, error) {

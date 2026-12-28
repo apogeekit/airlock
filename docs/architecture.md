@@ -117,27 +117,12 @@ its outcome unknown. See [error recovery](errors.md).
 
 ## Binary XRPC
 
-Both methods use the same verified PDS, DPoP proofs, retry limits and
-session store as JSON calls. Supply a positive `maxBytes` up to
-`airlock.MaxBinarySize` (64 MiB). Choose a smaller application limit
-where possible. Each transfer buffers the payload in memory.
-
-- `ProcedureBytes(ctx, sessionID, nsid, contentType, body, maxBytes)` sends
-  a nonempty `[]byte` as the entire POST body. It checks the input limit
-  before copying the bytes and sets the length from `len(body)`. The
-  return value is `json.RawMessage` with the usual 1 MiB limit.
-- `QueryBytes(ctx, sessionID, nsid, params, maxBytes)` returns `([]byte,
-  string, error)`. The string is the declared Content-Type, including
-  parameters. Airlock requires HTTP 200, a single concrete media type
-  and identity encoding.
-  It checks the declared length when available and reads at most one
-  byte beyond the limit to detect overflow. Errors return no payload or
-  content type. PDS errors still have a separate 64 KiB limit.
-
-For [blobs](https://atproto.com/specs/blob), request the appropriate
-[`blob` permission](https://atproto.com/specs/permission#blob) and check
-the grant before uploading. Decode and validate the returned `blob`
-object and reference it in a record before trying to download it.
+The [blob example](../example_test.go) uses `ProcedureBytes` to upload a
+PNG for a JSON reply and `QueryBytes` to read it from a Space. Both calls
+buffer data in memory. Set a positive limit up to `airlock.MaxBinarySize`
+(64 MiB) for the upload body or download. Airlock checks the declared
+download length when present and reads at most one extra byte to detect
+overflow. It discards the result if the login changes during the read.
 
 | Operation | Lexicon | Input |
 | --- | --- | --- |
@@ -145,13 +130,13 @@ object and reference it in a record before trying to download it.
 | Read a public blob | [`com.atproto.sync.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/sync/getBlob.json) | `did`, `cid` |
 | Read a Space blob | [`com.atproto.space.getBlob`](https://github.com/bluesky-social/atproto/blob/main/lexicons/com/atproto/space/getBlob.json) | `space` (the Space URI), `repo` (the account DID), `cid` |
 
-Even public reads use the session's PDS and require a DPoP nonce in the
-response. PDS redirects to external storage are rejected. For
-[Spaces](https://atproto.com/guides/spaces-data), use the account's own
-repository with the appropriate Space grant. Airlock does not obtain
-delegated Space credentials. Keep private content out of public caches
-and never fall back to a public query after a denied Space read.
+Applications authorize access to source bytes, check the
+[`blob` grant](https://atproto.com/specs/permission#blob) and limit input
+before buffering. Verify [blob references](https://atproto.com/specs/blob),
+downloaded bytes and media types before storage or delivery.
 
-Applications authorize access to the source bytes, limit input before
-buffering, verify the returned content and handle storage and safe media
-delivery. Treat both the bytes and declared media type as untrusted.
+Even public reads use the verified PDS and require a DPoP nonce. Airlock
+rejects redirects to external storage. For [Spaces](https://atproto.com/guides/spaces-data),
+use the account's own repository and Space grant. Airlock does not obtain
+delegated credentials. Keep private data out of public caches and never
+fall back to a public query after a denied Space read.
